@@ -162,9 +162,12 @@ final class WindowService {
     func update(environment: WindowEnvironment, force: Bool = false, changedPID: pid_t? = nil) {
         queue.async {
             guard self.running else { return }
-            let oldInfo = Dictionary(uniqueKeysWithValues: self.environment.applications.map { ($0.pid, $0) })
+            let oldInfo = Dictionary(
+                self.environment.applications.map { ($0.pid, $0) },
+                uniquingKeysWith: { _, latest in latest }
+            )
             self.environment = self.withApplications(environment, refresh: changedPID != nil || force)
-            if let changedPID { self.pendingPIDs.insert(changedPID) }
+            if let changedPID, changedPID > 0 { self.pendingPIDs.insert(changedPID) }
             for window in self.windows.values {
                 if let info = self.environment.applications.first(where: { $0.pid == window.info.pid }) {
                     if info.hidden, oldInfo[info.pid]?.hidden != true { self.cancel(window) }
@@ -614,13 +617,13 @@ final class WindowService {
         var overlays = stack.filter { $0.owner.localizedCaseInsensitiveContains("taskbar") }.map(\.frame)
         let builtInOverlays = TaskbarGeometry.reservationOverlays(for: environment.displays, configuration: taskbarConfig)
         overlays.append(contentsOf: builtInOverlays)
-        cachedTaskbarFrames = Dictionary(uniqueKeysWithValues: environment.displays.compactMap { display in
+        cachedTaskbarFrames = Dictionary(environment.displays.compactMap { display -> (UInt32, CGRect)? in
             guard taskbarConfig.enabled, !taskbarConfig.autoHide else { return nil }
             return (display.id, TaskbarGeometry.barFrame(on: display, configuration: taskbarConfig))
-        })
-        cachedUsableFrames = Dictionary(uniqueKeysWithValues: environment.displays.map {
+        }, uniquingKeysWith: { _, latest in latest })
+        cachedUsableFrames = Dictionary(environment.displays.map {
             ($0.id, $0.usableFrame(reserving: overlays))
-        })
+        }, uniquingKeysWith: { _, latest in latest })
     }
 
     private func mapWindowIDs() {

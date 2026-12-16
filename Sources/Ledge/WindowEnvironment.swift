@@ -42,11 +42,15 @@ struct WindowEnvironment {
     }
 
     static func applications() -> [ApplicationInfo] {
-        NSWorkspace.shared.runningApplications.filter { $0.processIdentifier != getpid() }.map { app in
-            ApplicationInfo(pid: app.processIdentifier, bundleID: app.bundleIdentifier ?? "",
-                            name: app.localizedName ?? "Window", hidden: app.isHidden,
-                            regular: app.activationPolicy == .regular,
-                            launchTime: app.launchDate?.timeIntervalSince1970 ?? 0)
+        var seen = Set<pid_t>()
+        let selfPID = getpid()
+        return NSWorkspace.shared.runningApplications.compactMap { app in
+            let pid = app.processIdentifier
+            guard pid > 0, pid != selfPID, !app.isTerminated, seen.insert(pid).inserted else { return nil }
+            return ApplicationInfo(pid: pid, bundleID: app.bundleIdentifier ?? "",
+                                   name: app.localizedName ?? "Window", hidden: app.isHidden,
+                                   regular: app.activationPolicy == .regular,
+                                   launchTime: app.launchDate?.timeIntervalSince1970 ?? 0)
         }
     }
 
