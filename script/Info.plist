@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>CFBundleExecutable</key><string>Ledge</string>
+  <key>CFBundleIdentifier</key><string>io.github.oeotyan.Ledge</string>
+  <key>CFBundleIconFile</key><string>AppIcon</string>
+  <key>CFBundleName</key><string>Ledge</string>
+  <key>CFBundleDisplayName</key><string>Ledge</string>
+  <key>CFBundlePackageType</key><string>APPL</string>
+  <key>CFBundleShortVersionString</key><string>2.0</string>
+  <key>CFBundleVersion</key><string>2</string>
+  <key>LSMinimumSystemVersion</key><string>13.0</string>
+  <key>LSUIElement</key><true/>
+  <key>NSHighResolutionCapable</key><true/>
+  <key>NSPrincipalClass</key><string>NSApplication</string>
+  <key>NSAccessibilityUsageDescription</key><string>Ledge reads window positions and operates window controls.</string>
+  <key>NSDesktopFolderUsageDescription</key><string>Ledge 可在应用启动器“推荐的项目”中显示最近修改的桌面文件。</string>
+  <key>NSDocumentsFolderUsageDescription</key><string>Ledge 可在应用启动器“推荐的项目”中显示最近修改的文稿文件。</string>
+  <key>NSDownloadsFolderUsageDescription</key><string>Ledge 可在应用启动器“推荐的项目”中显示最近修改的下载文件。</string>
+  <key>NSAppleEventsUsageDescription</key><string>Ledge 用于应用启动器电源控制（睡眠、重启、关机）及应用窗口管理。</string>
+</dict>
+</plist>

@@ -1,0 +1,171 @@
+import CoreGraphics
+import Foundation
+import LedgeCore
+
+final class MouseInputObservation {
+    private final class CapturedGesture {
+        let targetID: UInt64
+        let eventWindowID: CGWindowID?
+        let down: CGEvent
+        var gesture: TitlebarGesture
+
+        init(targetID: UInt64, eventWindowID: CGWindowID?, down: CGEvent) {
+            self.targetID = targetID
+            self.eventWindowID = eventWindowID
+            self.down = down
+            gesture = TitlebarGesture(mouseDown: down.location)
+        }
+    }
+
+    private var tap: CFMachPort?
+    private var source: CFRunLoopSource?
+    private var targets: [ControlSnapshot] = []
+    private var displays: [DisplayGeometry] = []
+    private var ownWindowIDs = Set<CGWindowID>()
+    private var captured: CapturedGesture?
+    private var suppressUntilMouseUp = false
+    private var lastForwardedDragTime: CFTimeInterval = 0
+    var onDown: ((CGPoint, CGWindowID?) -> Void)?
+    var onManagedDown: ((UInt64, CGPoint) -> Void)?
+    var onDrag: ((CGPoint) -> Void)?
+    var onUp: ((CGPoint) -> Void)?
+    var onCancel: (() -> Void)?
+    var onContextClick: (() -> Void)?
+
+    func update(_ snapshot: ServiceSnapshot) {
+        targets = snapshot.windows
+        displays = snapshot.displays
+    }
+
+    func updateOwnWindowIDs(_ ids: Set<CGWindowID>) {
+        ownWindowIDs = ids
+    }
+
+    func start() -> Bool {
+        guard tap == nil else { return true }
+        let types: [CGEventType] = [.leftMouseDown, .leftMouseDragged, .leftMouseUp, .rightMouseDown]
+        let mask = types.reduce(CGEventMask(0)) { $0 | (CGEventMask(1) << $1.rawValue) }
+        let callback: CGEventTapCallBack = { proxy, type, event, context in
+            guard let context else { return Unmanaged.passUnretained(event) }
+            let observation = Unmanaged<MouseInputObservation>.fromOpaque(context).takeUnretainedValue()
+            if type == .tapDisabledByTimeout || type == .tapDisabledByUserInput {
+                if let captured = observation.captured {
+                    observation.captured = nil
+                    if captured.gesture.shouldForwardClick {
+                        captured.down.tapPostEvent(proxy)
+                        observation.onDown?(captured.down.location, captured.eventWindowID)
+                    } else {
+                        observation.suppressUntilMouseUp = true
+                        observation.onCancel?()
+                    }
+                }
+                if let tap = observation.tap { CGEvent.tapEnable(tap: tap, enable: true) }
+                return Unmanaged.passUnretained(event)
+            }
+            switch type {
+            case .leftMouseDown:
+                observation.suppressUntilMouseUp = false
+                if let captured = observation.captured {
+                    observation.captured = nil
+                    if captured.gesture.shouldForwardClick { captured.down.tapPostEvent(proxy) }
+                    observation.onCancel?()
+                }
+                let handled = event.getIntegerValueField(.mouseEventWindowUnderMousePointerThatCanHandleThisEvent)
+                let underPointer = event.getIntegerValueField(.mouseEventWindowUnderMousePointer)
+                let id = handled > 0 ? handled : underPointer
+                let windowID = id > 0 ? CGWindowID(id) : nil
+                if let windowID, observation.ownWindowIDs.contains(windowID) {
+                    return Unmanaged.passUnretained(event)
+                }
+                if let target = observation.managedTarget(at: event.location, windowID: windowID),
+                   let down = event.copy() {
+                    observation.captured = CapturedGesture(targetID: target.id, eventWindowID: windowID, down: down)
+                    return nil
+                }
+                observation.onDown?(event.location, windowID)
+            case .leftMouseDragged:
+                if observation.suppressUntilMouseUp { return nil }
+                if let captured = observation.captured {
+                    switch captured.gesture.move(to: event.location) {
+                    case .pendingClick:
+                        return nil
+                    case .beginDrag:
+                        observation.onManagedDown?(captured.targetID, captured.down.location)
+                        observation.lastForwardedDragTime = CFAbsoluteTimeGetCurrent()
+                        observation.onDrag?(event.location)
+                        return nil
+                    case .continueDrag:
+                        break
+                    }
+                    let now = CFAbsoluteTimeGetCurrent()
+                    if now - observation.lastForwardedDragTime >= 1.0 / 60.0 {
+                        observation.lastForwardedDragTime = now
+                        observation.onDrag?(event.location)
+                    }
+                    return nil
+                }
+                let now = CFAbsoluteTimeGetCurrent()
+                if now - observation.lastForwardedDragTime >= 1.0 / 60.0 {
+                    observation.lastForwardedDragTime = now
+                    observation.onDrag?(event.location)
+                }
+            case .leftMouseUp:
+                if observation.suppressUntilMouseUp {
+                    observation.suppressUntilMouseUp = false
+                    return nil
+                }
+                if let captured = observation.captured {
+                    observation.captured = nil
+                    if captured.gesture.shouldForwardClick {
+                        // Post the original down before returning this up, without re-entering our tap.
+                        captured.down.tapPostEvent(proxy)
+                        observation.onDown?(captured.down.location, captured.eventWindowID)
+                    } else {
+                        observation.onUp?(event.location)
+                        return nil
+                    }
+                }
+                observation.onUp?(event.location)
+            case .rightMouseDown:
+                observation.onContextClick?()
+            default:
+                break
+            }
+            return Unmanaged.passUnretained(event)
+        }
+        guard let tap = CGEvent.tapCreate(tap: .cgAnnotatedSessionEventTap, place: .headInsertEventTap,
+                                         options: .defaultTap, eventsOfInterest: mask, callback: callback,
+                                         userInfo: Unmanaged.passUnretained(self).toOpaque()),
+              let source = CFMachPortCreateRunLoopSource(kCFAllocatorDefault, tap, 0) else { return false }
+        self.tap = tap
+        self.source = source
+        CFRunLoopAddSource(CFRunLoopGetMain(), source, .commonModes)
+        CGEvent.tapEnable(tap: tap, enable: true)
+        return true
+    }
+
+    func stop() {
+        if captured != nil { onCancel?() }
+        if let source { CFRunLoopRemoveSource(CFRunLoopGetMain(), source, .commonModes) }
+        if let tap { CFMachPortInvalidate(tap) }
+        source = nil
+        tap = nil
+        captured = nil
+        suppressUntilMouseUp = false
+        targets.removeAll()
+    }
+
+    private func managedTarget(at point: CGPoint, windowID: CGWindowID?) -> ControlSnapshot? {
+        guard let target = targets.first(where: { $0.windowID == windowID }),
+              !target.minimized, !target.fullScreen, !target.busy,
+              target.canResize else { return nil }
+        let visibleFrame = displays.first(where: { $0.id == target.displayID })?.visibleFrame
+        let isRestorableByDrag = target.snapped
+            || WindowGeometry.hasMaximizedSize(target.frame, target.usableFrame, visibleFrame: visibleFrame)
+        guard isRestorableByDrag,
+              point.y >= target.frame.minY, point.y < target.frame.minY + 64,
+              point.x > target.frame.minX + 90, point.x < target.frame.maxX - 138,
+              AXAccess.isDraggableTitlebar(at: point, pid: target.pid, expectedWindowID: target.windowID) else { return nil }
+        return target
+    }
+}
