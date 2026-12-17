@@ -73,7 +73,14 @@ enum AXAccess {
             var rawActions: CFArray?
             guard AXUIElementCopyActionNames(element, &rawActions) == .success else { return false }
             let actions = rawActions as? [String] ?? []
-            let mutableValue = role != kAXStaticTextRole && attributes[2] != nil && settable(element, kAXValueAttribute)
+            let hasNonEmptyValue: Bool = {
+                guard let rawValue = attributes[2] else { return false }
+                if let text = rawValue as? String { return !text.isEmpty }
+                return true
+            }()
+            let isEditable = boolean(value(element, "AXEditable")) == true
+            let mutableValue = role != kAXStaticTextRole
+                && (isEditable || (hasNonEmptyValue && settable(element, kAXValueAttribute)))
             let mutableSelection = attributes[3] != nil && settable(element, kAXSelectedAttribute)
             guard !TitlebarHitPolicy.hasInteractiveAction(actions), !mutableValue, !mutableSelection else { return false }
             let hasChildren = depth == 0 && ((attributes[4] as? [AXUIElement])?.isEmpty == false)
