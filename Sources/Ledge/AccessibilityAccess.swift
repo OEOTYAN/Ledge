@@ -25,7 +25,18 @@ enum AXAccess {
               let element else { return nil }
         var pid: pid_t = 0
         AXUIElementGetPid(element, &pid)
-        let window = AXAccess.element(value(element, kAXWindowAttribute)) ?? element
+        let window: AXUIElement
+        if let direct = AXAccess.element(value(element, kAXWindowAttribute)) {
+            window = direct
+        } else {
+            var current = element
+            for _ in 0..<12 {
+                if (value(current, kAXRoleAttribute) as? String) == kAXWindowRole { break }
+                guard let parent = AXAccess.element(value(current, kAXParentAttribute)) else { break }
+                current = parent
+            }
+            window = current
+        }
         return (pid, windowID(window))
     }
 

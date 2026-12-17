@@ -156,16 +156,33 @@ final class MouseInputObservation {
     }
 
     private func managedTarget(at point: CGPoint, windowID: CGWindowID?) -> ControlSnapshot? {
-        guard let target = targets.first(where: { $0.windowID == windowID }),
-              !target.minimized, !target.fullScreen, !target.busy,
-              target.canResize else { return nil }
-        let visibleFrame = displays.first(where: { $0.id == target.displayID })?.visibleFrame
-        let isRestorableByDrag = target.snapped
-            || WindowGeometry.hasMaximizedSize(target.frame, target.usableFrame, visibleFrame: visibleFrame)
-        guard isRestorableByDrag,
-              point.y >= target.frame.minY, point.y < target.frame.minY + 64,
-              point.x > target.frame.minX + 90, point.x < target.frame.maxX - 138,
-              AXAccess.isDraggableTitlebar(at: point, pid: target.pid, expectedWindowID: target.windowID) else { return nil }
-        return target
+        let candidates: [ControlSnapshot]
+        if let exact = targets.first(where: { $0.windowID == windowID }) {
+            candidates = [exact]
+        } else {
+            // Some apps place a transparent layer-0 child overlay CGWindow (with a different CGWindowID)
+            // directly above their AXStandardWindow; fall back to on-screen targets under the pointer
+            // and let AXUIElementCopyElementAtPosition verify exact PID and AXWindow CGWindowID.
+            candidates = targets
+                .filter { !$0.minimized && !$0.fullScreen && $0.onScreen && $0.frame.contains(point) }
+                .sorted { lhs, rhs in
+                    if lhs.active != rhs.active { return lhs.active }
+                    return lhs.visible && !rhs.visible
+                }
+        }
+        for target in candidates {
+            guard !target.minimized, !target.fullScreen, !target.busy,
+                  target.canResize else { continue }
+            let visibleFrame = displays.first(where: { $0.id == target.displayID })?.visibleFrame
+            let isRestorableByDrag = target.snapped
+                || WindowGeometry.hasMaximizedSize(target.frame, target.usableFrame, visibleFrame: visibleFrame)
+            let topInset: CGFloat = target.snapped && target.frame.minY > (visibleFrame?.minY ?? 0) + 8 ? 5 : 0
+            guard isRestorableByDrag,
+                  point.y >= target.frame.minY + topInset, point.y < target.frame.minY + 64,
+                  point.x > target.frame.minX + 90, point.x < target.frame.maxX - 138,
+                  AXAccess.isDraggableTitlebar(at: point, pid: target.pid, expectedWindowID: target.windowID) else { continue }
+            return target
+        }
+        return nil
     }
 }

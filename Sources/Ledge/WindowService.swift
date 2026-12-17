@@ -64,6 +64,7 @@ private final class WindowDrag {
     var grabOffset: CGPoint?
     var expectedRestoredSize: CGSize?
     var sizeRetryCount = 0
+    var lastSizeRetryTime: CFTimeInterval = 0
     var enhancedUIWasEnabled = false
     var sizeSamples: [CGSize] = []
     var restoreCount = 0
@@ -712,8 +713,11 @@ final class WindowService {
         lastDragFrameRead = now
         trackedFrameReadCount += 1
         if drag.managed, let grabOffset = drag.grabOffset {
-            if let targetSize = drag.expectedRestoredSize, drag.sizeRetryCount < 3,
+            if let targetSize = drag.expectedRestoredSize,
+               drag.sizeRetryCount < 5,
+               now - drag.lastSizeRetryTime >= 0.06,
                let actual = AXAccess.frame(window.element) {
+                drag.lastSizeRetryTime = now
                 if abs(actual.width - targetSize.width) > 12 || abs(actual.height - targetSize.height) > 12 {
                     drag.sizeRetryCount += 1
                     AXAccess.size(window.element, targetSize)
