@@ -30,6 +30,8 @@ final class LockScreenController {
     private var bioAuthContext: LAContext?
     private var fallbackAuthContext: LAContext?
     private var verifyingPassword = false
+    private var failedAuthAttempts = 0
+    private var nextAllowedAuthAttemptAt: CFTimeInterval = 0
     private weak var previouslyActiveApp: NSRunningApplication?
     var isRecordingHotkey = false
     var onStateChanged: ((LockScreenPhase) -> Void)?
@@ -175,34 +177,73 @@ final class LockScreenController {
     private func handlePasswordSubmission(_ password: String) {
         guard stateMachine.phase == .authenticating else { return }
         guard !verifyingPassword else { return }
-        // Prevent the Return/Enter key that woke the sign-in screen from immediately failing with an empty password.
-        if password.isEmpty && (CACurrentMediaTime() - authEnteredAt < 0.35) {
+        let now = CACurrentMediaTime()
+        if now < nextAllowedAuthAttemptAt {
+            let remaining = Int(ceil(nextAllowedAuthAttemptAt - now))
+            primaryWindow?.showPasswordError(L10n.t("尝试次数过多，请 \(remaining) 秒后再试", "Too many attempts. Try again in \(remaining)s."))
             return
         }
+        // Prevent the Return/Enter key that woke the sign-in screen from immediately failing with an empty password.
+        if password.isEmpty && (now - authEnteredAt < 0.35) {
+            return
+        }
+
+        let lockConfig = store.configuration.lockScreen
+        let authMode = lockConfig.effectiveAuthMode
         guard !password.isEmpty else {
-            primaryWindow?.showPasswordError(L10n.t("请输入系统登录密码", "Enter your macOS login password"))
+            let msg = authMode == .independentPIN
+                ? L10n.t("请输入 6–16 位解锁 PIN", "Enter your 6–16 character unlock PIN")
+                : L10n.t("请输入系统登录密码", "Enter your macOS login password")
+            primaryWindow?.showPasswordError(msg)
             return
         }
 
         verifyingPassword = true
         primaryWindow?.setVerifying(true)
-        Self.verifySystemPassword(password) { [weak self] result in
+        let handleResult: (PasswordVerificationResult) -> Void = { [weak self] result in
             DispatchQueue.main.async {
                 guard let self, self.stateMachine.phase == .authenticating else { return }
                 self.verifyingPassword = false
                 self.primaryWindow?.setVerifying(false)
                 switch result {
                 case .valid:
+                    self.failedAuthAttempts = 0
+                    self.nextAllowedAuthAttemptAt = 0
                     self.cancelBiometricAuth()
                     self.stateMachine.authenticationSucceeded()
                     self.finishUnlock()
                 case .invalid:
-                    self.primaryWindow?.showPasswordError(L10n.t("密码不正确，请重试", "Incorrect password. Please try again."))
+                    self.failedAuthAttempts += 1
+                    let cooldown: CFTimeInterval = self.failedAuthAttempts >= 8 ? 10 : (self.failedAuthAttempts >= 5 ? 3 : 0)
+                    if cooldown > 0 {
+                        self.nextAllowedAuthAttemptAt = CACurrentMediaTime() + cooldown
+                        let sec = Int(cooldown)
+                        self.primaryWindow?.showPasswordError(
+                            authMode == .independentPIN
+                                ? L10n.t("PIN 不正确，请 \(sec) 秒后重试", "Incorrect PIN. Try again in \(sec)s.")
+                                : L10n.t("密码不正确，请 \(sec) 秒后重试", "Incorrect password. Try again in \(sec)s.")
+                        )
+                    } else {
+                        self.primaryWindow?.showPasswordError(
+                            authMode == .independentPIN
+                                ? L10n.t("PIN 不正确，请重试", "Incorrect PIN. Please try again.")
+                                : L10n.t("密码不正确，请重试", "Incorrect password. Please try again.")
+                        )
+                    }
                     self.focusPrimarySignIn()
                 case .unavailable:
                     self.runFallbackSystemAuthentication()
                 }
             }
+        }
+
+        if authMode == .independentPIN, let record = lockConfig.pinHash {
+            DispatchQueue.global(qos: .userInitiated).async {
+                let ok = LockScreenPINHasher.verify(pin: password, against: record)
+                handleResult(ok ? .valid : .invalid)
+            }
+        } else {
+            Self.verifySystemPassword(password, completion: handleResult)
         }
     }
 
@@ -317,6 +358,8 @@ final class LockScreenController {
     }
 
     private func finishUnlock() {
+        failedAuthAttempts = 0
+        nextAllowedAuthAttemptAt = 0
         stopInputBlockTap()
         stopClockTimer()
         releaseSleepAssertion()
@@ -859,7 +902,9 @@ private final class LockScreenWindow: NSPanel, NSTextFieldDelegate {
     }
 
     @objc private func submitPasswordClicked() {
-        onSubmitPassword?(passwordField.stringValue)
+        let secret = passwordField.stringValue
+        passwordField.stringValue = ""
+        onSubmitPassword?(secret)
     }
 
     @objc private func backToCurtainClicked() {
@@ -1072,8 +1117,11 @@ private final class LockScreenWindow: NSPanel, NSTextFieldDelegate {
         accentLine.layer?.backgroundColor = accentColor.withAlphaComponent(0.92).cgColor
         accentLine.translatesAutoresizingMaskIntoConstraints = false
 
+        let placeholder = lockConfig.effectiveAuthMode == .independentPIN
+            ? L10n.t("输入 6–16 位解锁 PIN", "Enter 6–16 char PIN")
+            : L10n.t("输入系统登录密码", "Enter macOS password")
         passwordField.placeholderAttributedString = NSAttributedString(
-            string: L10n.t("输入系统登录密码", "Enter macOS password"),
+            string: placeholder,
             attributes: [
                 .foregroundColor: NSColor.white.withAlphaComponent(0.50),
                 .font: NSFont.systemFont(ofSize: 14, weight: .regular)

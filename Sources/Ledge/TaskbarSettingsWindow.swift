@@ -37,6 +37,9 @@ final class TaskbarSettingsWindow: NSWindow, NSWindowDelegate, NSTableViewDataSo
     // Tab 3: Lock Screen (Rich Customization)
     private var lockEnabledSwitch = NSSwitch()
     private var lockRequireAuthSwitch = NSSwitch()
+    private var lockAuthModeControl = NSSegmentedControl()
+    private var lockPINStatusLabel = NSTextField(labelWithString: "")
+    private var lockPINButton = NSButton()
     private var lockPreventSleepSwitch = NSSwitch()
     private var lockHotkeyButton = NSButton()
     private var lockBgControl = NSSegmentedControl()
@@ -66,13 +69,13 @@ final class TaskbarSettingsWindow: NSWindow, NSWindowDelegate, NSTableViewDataSo
     private var accessibilityStatusLabel = NSTextField(labelWithString: "")
     private var fullDiskStatusLabel = NSTextField(labelWithString: "")
 
-    private let windowSize = CGSize(width: 596, height: 528)
+    private let windowSize = CGSize(width: 596, height: 558)
     private let contentWidth: CGFloat = 548
 
     init(store: TaskbarStore) {
         self.store = store
         super.init(
-            contentRect: CGRect(origin: .zero, size: CGSize(width: 596, height: 528)),
+            contentRect: CGRect(origin: .zero, size: CGSize(width: 596, height: 558)),
             styleMask: [.titled, .closable],
             backing: .buffered,
             defer: false
@@ -130,6 +133,16 @@ final class TaskbarSettingsWindow: NSWindow, NSWindowDelegate, NSTableViewDataSo
         let lock = config.lockScreen
         lockEnabledSwitch.state = lock.enabled ? .on : .off
         lockRequireAuthSwitch.state = lock.requireAuthentication ? .on : .off
+        lockAuthModeControl.selectedSegment = lock.effectiveAuthMode == .independentPIN ? 1 : 0
+        lockAuthModeControl.isEnabled = lock.requireAuthentication
+        lockPINButton.isEnabled = lock.requireAuthentication
+        lockPINButton.title = lock.hasConfiguredPIN
+            ? L10n.t("修改 PIN...", "Change PIN...")
+            : L10n.t("设置 PIN...", "Set PIN...")
+        lockPINStatusLabel.stringValue = lock.hasConfiguredPIN
+            ? L10n.t("已设 PIN ✓", "PIN Set ✓")
+            : L10n.t("未设 PIN", "No PIN")
+        lockPINStatusLabel.textColor = lock.hasConfiguredPIN ? .systemGreen : .secondaryLabelColor
         lockPreventSleepSwitch.state = lock.preventSleep ? .on : .off
         if !recordingHotkey {
             lockHotkeyButton.title = lock.hotkey.displayString
@@ -415,6 +428,30 @@ final class TaskbarSettingsWindow: NSWindow, NSWindowDelegate, NSTableViewDataSo
         row2.widthAnchor.constraint(equalToConstant: contentWidth).isActive = true
         stack.addArrangedSubview(row2)
 
+        // Row 2b: Keyboard Unlock Method (macOS System Password vs Independent 6-16 char PIN)
+        let authModeLbl = NSTextField(labelWithString: L10n.t("键盘解锁方式", "Unlock Method"))
+        authModeLbl.font = .systemFont(ofSize: 12.5)
+        lockAuthModeControl = NSSegmentedControl(
+            labels: [
+                L10n.t("系统密码", "macOS Password"),
+                L10n.t("独立 PIN (6-16位)", "Custom PIN (6-16)")
+            ],
+            trackingMode: .selectOne,
+            target: self,
+            action: #selector(lockAuthModeChanged)
+        )
+        lockPINStatusLabel = NSTextField(labelWithString: "")
+        lockPINStatusLabel.font = .systemFont(ofSize: 11.5, weight: .medium)
+        lockPINButton = NSButton(title: L10n.t("设置 PIN...", "Set PIN..."), target: self, action: #selector(configureLockPINClicked))
+        lockPINButton.bezelStyle = .rounded
+        let authModeRow = NSStackView(views: [authModeLbl, lockAuthModeControl, NSView(), lockPINStatusLabel, lockPINButton])
+        authModeRow.orientation = .horizontal
+        authModeRow.alignment = .centerY
+        authModeRow.spacing = 8
+        authModeRow.translatesAutoresizingMaskIntoConstraints = false
+        authModeRow.widthAnchor.constraint(equalToConstant: contentWidth).isActive = true
+        stack.addArrangedSubview(authModeRow)
+
         stack.addArrangedSubview(makeDivider())
 
         // Row 3: Background Type (4 modes)
@@ -623,8 +660,8 @@ final class TaskbarSettingsWindow: NSWindow, NSWindowDelegate, NSTableViewDataSo
         let lockNowBtn = NSButton(title: L10n.t("立即预览锁屏", "Lock Screen Now"), target: self, action: #selector(lockNowClicked))
         lockNowBtn.bezelStyle = .rounded
         let note = NSTextField(labelWithString: L10n.t(
-            "屏内验证支持触控 ID 与系统密码，全程遮挡桌面不休眠。",
-            "Inline Touch ID & password unlock with zero desktop leak."
+            "支持屏内触控 ID、独立 PIN（加盐哈希，不碰系统密码）或系统密码。",
+            "Inline Touch ID, salted custom PIN (isolated from macOS password), or macOS password."
         ))
         note.font = .systemFont(ofSize: 11.5)
         note.textColor = .secondaryLabelColor
@@ -842,6 +879,120 @@ final class TaskbarSettingsWindow: NSWindow, NSWindowDelegate, NSTableViewDataSo
             config.lockScreen.showStatusMessage = lockShowStatusSwitch.state == .on
         }
         lockMessageField.isEnabled = lockShowStatusSwitch.state == .on
+    }
+
+    @objc private func lockAuthModeChanged() {
+        let wantsPIN = lockAuthModeControl.selectedSegment == 1
+        if wantsPIN && !store.configuration.lockScreen.hasConfiguredPIN {
+            presentConfigurePINSheet(autoSwitchOnSave: true)
+            return
+        }
+        store.update { config in
+            config.lockScreen.authMode = wantsPIN ? .independentPIN : .systemPassword
+        }
+    }
+
+    @objc private func configureLockPINClicked() {
+        presentConfigurePINSheet(autoSwitchOnSave: true)
+    }
+
+    private func presentConfigurePINSheet(autoSwitchOnSave: Bool) {
+        let alert = NSAlert()
+        alert.messageText = store.configuration.lockScreen.hasConfiguredPIN
+            ? L10n.t("修改独立锁屏 PIN", "Change Lock Screen PIN")
+            : L10n.t("设置独立锁屏 PIN", "Set Lock Screen PIN")
+        alert.informativeText = L10n.t(
+            "请输入 6–16 位字符（数字、字母或符号均可）。仅保存 PBKDF2-SHA256 加盐哈希，完全不接触 macOS 系统密码；解锁时仍可直接使用触控 ID。",
+            "Enter 6–16 characters (digits, letters, or symbols). Only a salted PBKDF2-SHA256 hash is stored; your macOS login password is never touched. Touch ID still works alongside PIN."
+        )
+        alert.alertStyle = .informational
+        alert.addButton(withTitle: L10n.t("保存 PIN", "Save PIN"))
+        alert.addButton(withTitle: L10n.t("取消", "Cancel"))
+        if store.configuration.lockScreen.hasConfiguredPIN {
+            alert.addButton(withTitle: L10n.t("清除 PIN", "Remove PIN"))
+        }
+
+        let accessory = NSStackView()
+        accessory.orientation = .vertical
+        accessory.alignment = .leading
+        accessory.spacing = 8
+        accessory.frame = NSRect(x: 0, y: 0, width: 320, height: 82)
+
+        let pinField = NSSecureTextField()
+        pinField.placeholderString = L10n.t("新 PIN（6–16 位）", "New PIN (6–16 chars)")
+        pinField.translatesAutoresizingMaskIntoConstraints = false
+        pinField.widthAnchor.constraint(equalToConstant: 320).isActive = true
+
+        let confirmField = NSSecureTextField()
+        confirmField.placeholderString = L10n.t("再次输入确认 PIN", "Confirm PIN")
+        confirmField.translatesAutoresizingMaskIntoConstraints = false
+        confirmField.widthAnchor.constraint(equalToConstant: 320).isActive = true
+
+        let hint = NSTextField(labelWithString: "")
+        hint.font = .systemFont(ofSize: 11.5)
+        hint.textColor = .systemRed
+        hint.translatesAutoresizingMaskIntoConstraints = false
+        hint.widthAnchor.constraint(equalToConstant: 320).isActive = true
+
+        accessory.addArrangedSubview(pinField)
+        accessory.addArrangedSubview(confirmField)
+        accessory.addArrangedSubview(hint)
+        alert.accessoryView = accessory
+        alert.window.initialFirstResponder = pinField
+
+        alert.beginSheetModal(for: self) { [weak self] response in
+            guard let self else { return }
+            if response == .alertFirstButtonReturn {
+                let pin = pinField.stringValue
+                let confirm = confirmField.stringValue
+                pinField.stringValue = ""
+                confirmField.stringValue = ""
+                guard LockScreenPINHasher.isValidLength(pin) else {
+                    NSSound.beep()
+                    self.showPINValidationError(L10n.t("PIN 长度需为 6–16 位，且不能包含换行符。", "PIN must be 6–16 characters with no line breaks."))
+                    self.syncFromStore()
+                    return
+                }
+                guard pin == confirm else {
+                    NSSound.beep()
+                    self.showPINValidationError(L10n.t("两次输入的 PIN 不一致，请重新设置。", "PIN entries did not match. Please try again."))
+                    self.syncFromStore()
+                    return
+                }
+                guard let hashed = LockScreenPINHasher.makeRecord(pin: pin) else {
+                    NSSound.beep()
+                    self.syncFromStore()
+                    return
+                }
+                self.store.update { config in
+                    config.lockScreen.pinHash = hashed
+                    if autoSwitchOnSave {
+                        config.lockScreen.authMode = .independentPIN
+                    }
+                }
+            } else if response == .alertThirdButtonReturn {
+                self.store.update { config in
+                    config.lockScreen.pinHash = nil
+                    config.lockScreen.authMode = .systemPassword
+                }
+            } else {
+                self.syncFromStore()
+            }
+        }
+    }
+
+    private func showPINValidationError(_ message: String) {
+        let err = NSAlert()
+        err.alertStyle = .warning
+        err.messageText = L10n.t("PIN 设置未完成", "PIN Not Saved")
+        err.informativeText = message
+        err.addButton(withTitle: L10n.t("重新设置", "Try Again"))
+        err.addButton(withTitle: L10n.t("取消", "Cancel"))
+        err.beginSheetModal(for: self) { [weak self] resp in
+            if resp == .alertFirstButtonReturn {
+                self?.presentConfigurePINSheet(autoSwitchOnSave: true)
+            }
+        }
     }
 
     @objc private func lockThemeChanged() {

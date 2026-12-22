@@ -129,4 +129,37 @@ final class LockScreenCoreTests: XCTestCase {
         XCTAssertEqual(clamped.clampedBlurIntensity, 1.0)
         XCTAssertEqual(clamped.clampedDimIntensity, 0.0)
     }
+
+    func testIndependentPINLengthValidationSaltedHashingAndFallback() throws {
+        XCTAssertFalse(LockScreenPINHasher.isValidLength(""))
+        XCTAssertFalse(LockScreenPINHasher.isValidLength("12345"))
+        XCTAssertTrue(LockScreenPINHasher.isValidLength("123456"))
+        XCTAssertTrue(LockScreenPINHasher.isValidLength("abc123!@#XYZ9876"))
+        XCTAssertFalse(LockScreenPINHasher.isValidLength("12345678901234567"))
+        XCTAssertFalse(LockScreenPINHasher.isValidLength("123\n456"))
+
+        let r1 = try XCTUnwrap(LockScreenPINHasher.makeRecord(pin: "246810", iterations: 20_000))
+        let r2 = try XCTUnwrap(LockScreenPINHasher.makeRecord(pin: "246810", iterations: 20_000))
+        XCTAssertNotEqual(r1.saltHex, r2.saltHex)
+        XCTAssertNotEqual(r1.hashHex, r2.hashHex)
+        XCTAssertTrue(LockScreenPINHasher.verify(pin: "246810", against: r1))
+        XCTAssertTrue(LockScreenPINHasher.verify(pin: "246810", against: r2))
+        XCTAssertFalse(LockScreenPINHasher.verify(pin: "246811", against: r1))
+        XCTAssertFalse(LockScreenPINHasher.verify(pin: "12345", against: r1))
+
+        // Unconfigured PIN safely falls back to systemPassword so users cannot be locked out
+        var config = LockScreenConfiguration(authMode: .independentPIN, pinHash: nil)
+        XCTAssertFalse(config.hasConfiguredPIN)
+        XCTAssertEqual(config.effectiveAuthMode, .systemPassword)
+
+        config.pinHash = r1
+        XCTAssertTrue(config.hasConfiguredPIN)
+        XCTAssertEqual(config.effectiveAuthMode, .independentPIN)
+
+        let data = try JSONEncoder().encode(config)
+        let decoded = try JSONDecoder().decode(TaskbarConfiguration.self, from: JSONEncoder().encode(TaskbarConfiguration(lockScreen: config)))
+        XCTAssertEqual(decoded.lockScreen.effectiveAuthMode, .independentPIN)
+        XCTAssertEqual(decoded.lockScreen.pinHash, r1)
+        _ = data
+    }
 }

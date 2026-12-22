@@ -1,5 +1,110 @@
 import Foundation
+import CommonCrypto
 import CoreGraphics
+import Security
+
+public enum LockScreenAuthMode: String, Codable, CaseIterable, Equatable {
+    case systemPassword
+    case independentPIN
+}
+
+public struct LockScreenPINHash: Codable, Equatable {
+    public let saltHex: String
+    public let hashHex: String
+    public let iterations: UInt32
+
+    public init(saltHex: String, hashHex: String, iterations: UInt32) {
+        self.saltHex = saltHex
+        self.hashHex = hashHex
+        self.iterations = iterations
+    }
+}
+
+public enum LockScreenPINHasher {
+    public static let minLength = 6
+    public static let maxLength = 16
+    public static let defaultIterations: UInt32 = 120_000
+    private static let saltByteCount = 16
+    private static let hashByteCount = 32
+
+    public static func isValidLength(_ pin: String) -> Bool {
+        let count = pin.count
+        guard count >= minLength && count <= maxLength else { return false }
+        return !pin.unicodeScalars.contains { CharacterSet.newlines.contains($0) || CharacterSet.controlCharacters.contains($0) }
+    }
+
+    public static func makeRecord(pin: String, iterations: UInt32 = defaultIterations) -> LockScreenPINHash? {
+        guard isValidLength(pin) else { return nil }
+        var salt = [UInt8](repeating: 0, count: saltByteCount)
+        guard SecRandomCopyBytes(kSecRandomDefault, salt.count, &salt) == errSecSuccess else { return nil }
+        guard let derived = derive(pin: pin, salt: salt, iterations: iterations) else { return nil }
+        return LockScreenPINHash(
+            saltHex: hexEncode(salt),
+            hashHex: hexEncode(derived),
+            iterations: iterations
+        )
+    }
+
+    public static func verify(pin: String, against record: LockScreenPINHash) -> Bool {
+        guard isValidLength(pin),
+              let salt = hexDecode(record.saltHex),
+              let expected = hexDecode(record.hashHex),
+              expected.count == hashByteCount,
+              record.iterations >= 10_000,
+              let actual = derive(pin: pin, salt: salt, iterations: record.iterations),
+              actual.count == expected.count else {
+            return false
+        }
+        // Constant-time comparison to avoid timing side channels.
+        var diff: UInt8 = 0
+        for i in 0..<expected.count {
+            diff |= actual[i] ^ expected[i]
+        }
+        return diff == 0
+    }
+
+    private static func derive(pin: String, salt: [UInt8], iterations: UInt32) -> [UInt8]? {
+        let passwordData = Array(pin.utf8)
+        var derived = [UInt8](repeating: 0, count: hashByteCount)
+        let status = derived.withUnsafeMutableBytes { derivedBuf in
+            salt.withUnsafeBytes { saltBuf in
+                passwordData.withUnsafeBytes { passBuf in
+                    CCKeyDerivationPBKDF(
+                        CCPBKDFAlgorithm(kCCPBKDF2),
+                        passBuf.baseAddress?.assumingMemoryBound(to: Int8.self),
+                        passwordData.count,
+                        saltBuf.baseAddress?.assumingMemoryBound(to: UInt8.self),
+                        salt.count,
+                        CCPseudoRandomAlgorithm(kCCPRFHmacAlgSHA256),
+                        iterations,
+                        derivedBuf.baseAddress?.assumingMemoryBound(to: UInt8.self),
+                        hashByteCount
+                    )
+                }
+            }
+        }
+        guard status == kCCSuccess else { return nil }
+        return derived
+    }
+
+    private static func hexEncode(_ bytes: [UInt8]) -> String {
+        bytes.map { String(format: "%02x", $0) }.joined()
+    }
+
+    private static func hexDecode(_ hex: String) -> [UInt8]? {
+        guard hex.count % 2 == 0 else { return nil }
+        var bytes: [UInt8] = []
+        bytes.reserveCapacity(hex.count / 2)
+        var idx = hex.startIndex
+        while idx < hex.endIndex {
+            let next = hex.index(idx, offsetBy: 2)
+            guard let byte = UInt8(hex[idx..<next], radix: 16) else { return nil }
+            bytes.append(byte)
+            idx = next
+        }
+        return bytes
+    }
+}
 
 public enum LockScreenBackgroundStyle: String, Codable, CaseIterable, Equatable {
     case wallpaper
@@ -184,6 +289,8 @@ public struct LockScreenConfiguration: Codable, Equatable {
     public var enabled: Bool
     public var hotkey: LockScreenHotkey
     public var requireAuthentication: Bool
+    public var authMode: LockScreenAuthMode
+    public var pinHash: LockScreenPINHash?
     public var preventSleep: Bool
     public var backgroundStyle: LockScreenBackgroundStyle
     public var customImagePath: String
@@ -202,11 +309,17 @@ public struct LockScreenConfiguration: Codable, Equatable {
 
     public var clampedBlurIntensity: Double { min(max(blurIntensity, 0.0), 1.0) }
     public var clampedDimIntensity: Double { min(max(dimIntensity, 0.0), 0.85) }
+    public var hasConfiguredPIN: Bool { pinHash != nil }
+    public var effectiveAuthMode: LockScreenAuthMode {
+        (authMode == .independentPIN && pinHash != nil) ? .independentPIN : .systemPassword
+    }
 
     public init(
         enabled: Bool = true,
         hotkey: LockScreenHotkey = .defaultHotkey,
         requireAuthentication: Bool = true,
+        authMode: LockScreenAuthMode = .systemPassword,
+        pinHash: LockScreenPINHash? = nil,
         preventSleep: Bool = true,
         backgroundStyle: LockScreenBackgroundStyle = .wallpaper,
         customImagePath: String = "",
@@ -226,6 +339,8 @@ public struct LockScreenConfiguration: Codable, Equatable {
         self.enabled = enabled
         self.hotkey = hotkey
         self.requireAuthentication = requireAuthentication
+        self.authMode = authMode
+        self.pinHash = pinHash
         self.preventSleep = preventSleep
         self.backgroundStyle = backgroundStyle
         self.customImagePath = customImagePath
@@ -244,7 +359,7 @@ public struct LockScreenConfiguration: Codable, Equatable {
     }
 
     private enum CodingKeys: String, CodingKey {
-        case enabled, hotkey, requireAuthentication, preventSleep, backgroundStyle, customMessage
+        case enabled, hotkey, requireAuthentication, authMode, pinHash, preventSleep, backgroundStyle, customMessage
         case customImagePath, colorTheme, customPrimaryHex, customAccentHex
         case blurIntensity, dimIntensity, clockPosition, clockSize, clockFontStyle, showDate, showSeconds, showStatusMessage
     }
@@ -254,6 +369,8 @@ public struct LockScreenConfiguration: Codable, Equatable {
         enabled = try container.decodeIfPresent(Bool.self, forKey: .enabled) ?? true
         hotkey = try container.decodeIfPresent(LockScreenHotkey.self, forKey: .hotkey) ?? .defaultHotkey
         requireAuthentication = try container.decodeIfPresent(Bool.self, forKey: .requireAuthentication) ?? true
+        authMode = try container.decodeIfPresent(LockScreenAuthMode.self, forKey: .authMode) ?? .systemPassword
+        pinHash = try container.decodeIfPresent(LockScreenPINHash.self, forKey: .pinHash)
         preventSleep = try container.decodeIfPresent(Bool.self, forKey: .preventSleep) ?? true
         backgroundStyle = try container.decodeIfPresent(LockScreenBackgroundStyle.self, forKey: .backgroundStyle) ?? .wallpaper
         customImagePath = try container.decodeIfPresent(String.self, forKey: .customImagePath) ?? ""
