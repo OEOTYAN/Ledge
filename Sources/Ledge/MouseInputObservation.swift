@@ -74,7 +74,7 @@ final class MouseInputObservation {
                 let handled = event.getIntegerValueField(.mouseEventWindowUnderMousePointerThatCanHandleThisEvent)
                 let underPointer = event.getIntegerValueField(.mouseEventWindowUnderMousePointer)
                 let id = handled > 0 ? handled : underPointer
-                let windowID = id > 0 ? CGWindowID(id) : nil
+                let windowID = id > 0 ? CGWindowID(exactly: id) : nil
                 if observation.isOwnWindow(windowID: windowID, at: event.location) {
                     return Unmanaged.passUnretained(event)
                 }
@@ -160,7 +160,8 @@ final class MouseInputObservation {
         if let windowID {
             if ownWindowIDs.contains(windowID) { return true }
             // Covers all in-process AppKit windows dynamically (Settings, Onboarding, sheets, NSOpenPanel, popups).
-            if NSApp.windows.contains(where: { $0.windowNumber > 0 && CGWindowID($0.windowNumber) == windowID }) {
+            let targetNumber = Int(windowID)
+            if NSApp.windows.contains(where: { $0.windowNumber == targetNumber }) {
                 return true
             }
             if AXAccess.isOwnProcessWindow(windowID: windowID) { return true }

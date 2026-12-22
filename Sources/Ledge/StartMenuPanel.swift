@@ -76,8 +76,8 @@ final class StartMenuPanel: NSPanel, NSWindowDelegate, NSTextFieldDelegate, NSTa
 
     var ownWindowIDs: Set<CGWindowID> {
         var ids = Set<CGWindowID>()
-        if windowNumber > 0 { ids.insert(CGWindowID(windowNumber)) }
-        if powerMenuPanel.windowNumber > 0 { ids.insert(CGWindowID(powerMenuPanel.windowNumber)) }
+        if let id = CGWindowID(exactly: windowNumber), id > 0 { ids.insert(id) }
+        if let id = CGWindowID(exactly: powerMenuPanel.windowNumber), id > 0 { ids.insert(id) }
         return ids
     }
 

@@ -244,8 +244,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     private func updateOwnWindowIDs(taskbarIDs: Set<CGWindowID>? = nil) {
         var ids = taskbarIDs ?? taskbarController.ownWindowIDs
-        for panel in panels.values where panel.windowNumber > 0 {
-            ids.insert(CGWindowID(panel.windowNumber))
+        for panel in panels.values {
+            if let id = CGWindowID(exactly: panel.windowNumber), id > 0 {
+                ids.insert(id)
+            }
         }
         ids.formUnion(lockScreenController.ownWindowIDs)
         mouseObservation.updateOwnWindowIDs(ids)

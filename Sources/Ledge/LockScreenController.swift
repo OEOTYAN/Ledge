@@ -39,8 +39,10 @@ final class LockScreenController {
 
     var ownWindowIDs: Set<CGWindowID> {
         var ids = Set<CGWindowID>()
-        for win in windows where win.windowNumber > 0 {
-            ids.insert(CGWindowID(win.windowNumber))
+        for win in windows {
+            if let id = CGWindowID(exactly: win.windowNumber), id > 0 {
+                ids.insert(id)
+            }
         }
         return ids
     }

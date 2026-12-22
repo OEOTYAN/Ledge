@@ -77,11 +77,11 @@ final class TaskbarController {
 
     var ownWindowIDs: Set<CGWindowID> {
         var ids = Set<CGWindowID>()
-        for panel in bars.values where panel.windowNumber > 0 { ids.insert(CGWindowID(panel.windowNumber)) }
-        for sensor in autoHideSensors.values where sensor.windowNumber > 0 { ids.insert(CGWindowID(sensor.windowNumber)) }
-        if tooltip.windowNumber > 0 { ids.insert(CGWindowID(tooltip.windowNumber)) }
-        if flyout.windowNumber > 0 { ids.insert(CGWindowID(flyout.windowNumber)) }
-        if snapPreview.windowNumber > 0 { ids.insert(CGWindowID(snapPreview.windowNumber)) }
+        for panel in bars.values { if let id = CGWindowID(exactly: panel.windowNumber), id > 0 { ids.insert(id) } }
+        for sensor in autoHideSensors.values { if let id = CGWindowID(exactly: sensor.windowNumber), id > 0 { ids.insert(id) } }
+        if let id = CGWindowID(exactly: tooltip.windowNumber), id > 0 { ids.insert(id) }
+        if let id = CGWindowID(exactly: flyout.windowNumber), id > 0 { ids.insert(id) }
+        if let id = CGWindowID(exactly: snapPreview.windowNumber), id > 0 { ids.insert(id) }
         ids.formUnion(startMenu.ownWindowIDs)
         return ids
     }
@@ -857,9 +857,9 @@ final class TaskbarPanel: NSPanel {
         rightTray.addArrangedSubview(showDesktopSliver)
         rightTray.translatesAutoresizingMaskIntoConstraints = false
 
+        hostView.addSubview(topHairline)
         hostView.addSubview(dockScrollView)
         hostView.addSubview(rightTray)
-        hostView.addSubview(topHairline)
 
         effectView.addSubview(surfaceTint)
         effectView.addSubview(hostView)
