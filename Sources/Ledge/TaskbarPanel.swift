@@ -20,6 +20,8 @@ final class TaskbarController {
     var onQuitApplication: ((pid_t) -> Void)?
     var onApplicationLaunched: ((String?) -> Void)?
     var onOwnWindowIDsChanged: ((Set<CGWindowID>) -> Void)?
+    var onLockScreen: (() -> Void)?
+    var onHotkeyRecordingChanged: ((Bool) -> Void)?
     var onQuitApp: (() -> Void)?
 
     private let store: TaskbarStore
@@ -61,11 +63,14 @@ final class TaskbarController {
             self?.showSingleWindowMenu(window, anchor: anchor)
         }
         startMenu.onOpenSettings = { [weak self] in self?.openSettings() }
+        startMenu.onLockScreen = { [weak self] in self?.onLockScreen?() }
         startMenu.onAppLaunched = { [weak self] bundleID in self?.onApplicationLaunched?(bundleID) }
         startMenu.onDismissed = { [weak self] in
             self?.updateStartButtonActiveState(false)
             self?.scheduleAutoHideForAll()
         }
+        settingsWindow.onLockScreenNow = { [weak self] in self?.onLockScreen?() }
+        settingsWindow.onHotkeyRecordingChanged = { [weak self] recording in self?.onHotkeyRecordingChanged?(recording) }
     }
 
     var ownWindowIDs: Set<CGWindowID> {

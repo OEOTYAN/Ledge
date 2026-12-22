@@ -18,6 +18,8 @@ private final class ObservedWindow {
     var fullScreen = false
     var main = false
     var activatingUntil: CFTimeInterval = 0
+    var lastVisibleFrameClamp: CFTimeInterval = 0
+    var failedVisibleFrameClamp = false
     var closeButton: AXUIElement?
     var minimizeButton: AXUIElement?
     var zoomButton: AXUIElement?
@@ -497,11 +499,46 @@ final class WindowService {
         for window in windows.values {
             if window.minimized || window.fullScreen || window.info.hidden || !isOnScreen(window) {
                 cancel(window)
+                window.failedVisibleFrameClamp = false
             } else if let usable = usableFrame(for: window.frame) {
                 window.session.observe(frame: window.frame, usableFrame: usable, visible: true)
             }
         }
+        constrainVisibleFrameMaximizedWindowsIfNeeded()
         publish()
+    }
+
+    private func constrainVisibleFrameMaximizedWindowsIfNeeded() {
+        guard taskbarConfig.enabled, !taskbarConfig.autoHide,
+              taskbarConfig.constrainVisibleFrameWindows, !dragging else { return }
+        let now = CACurrentMediaTime()
+        for window in windows.values {
+            guard window.activeOperation == nil,
+                  !window.minimized, !window.fullScreen, !window.info.hidden,
+                  isOnScreen(window),
+                  let display = WindowGeometry.display(for: window.frame, among: environment.displays),
+                  let usable = cachedUsableFrames[display.id],
+                  usable.maxY < display.visibleFrame.maxY - 4 else { continue }
+            let visible = display.visibleFrame
+            let fillsVisibleOverTaskbar =
+                abs(window.frame.minX - visible.minX) <= 8
+                && abs(window.frame.minY - visible.minY) <= 8
+                && abs(window.frame.width - visible.width) <= 8
+                && window.frame.maxY > usable.maxY + 8
+                && abs(window.frame.maxY - visible.maxY) <= 12
+            guard fillsVisibleOverTaskbar else {
+                window.failedVisibleFrameClamp = false
+                continue
+            }
+            guard window.canResize, window.canMove else {
+                window.failedVisibleFrameClamp = true
+                continue
+            }
+            guard now - window.lastVisibleFrameClamp >= 2.5 else { continue }
+            window.lastVisibleFrameClamp = now
+            let target = WindowSnapTarget(zone: .maximize, displayID: display.id, frame: usable)
+            beginSnap(window, target: target, preDragFrame: nil)
+        }
     }
 
     private func enumerate(info: ApplicationInfo, observation: WindowObservation) {
@@ -1101,15 +1138,40 @@ final class WindowService {
 
     private func fullScreenDisplayIDs() -> Set<UInt32> {
         var ids = Set<UInt32>()
+        let appsByPID = Dictionary(environment.applications.map { ($0.pid, $0) }, uniquingKeysWith: { _, latest in latest })
         for window in windows.values where window.fullScreen && !window.minimized && !window.info.hidden && isOnScreen(window) {
             ids.insert(displayID(for: window.frame))
+        }
+        // Also yield the taskbar on a display if the active frontmost window still covers the entire visibleFrame
+        // underneath our taskbar (e.g. a non-resizable full-screen meeting window or app that refused resizing).
+        if let activeID = focusedWindowID,
+           let activeWindow = windows[activeID],
+           !activeWindow.minimized, !activeWindow.info.hidden, isOnScreen(activeWindow),
+           let display = WindowGeometry.display(for: activeWindow.frame, among: environment.displays),
+           let usable = cachedUsableFrames[display.id],
+           usable.maxY < display.visibleFrame.maxY - 4 {
+            let visible = display.visibleFrame
+            let coversUnderTaskbar =
+                abs(activeWindow.frame.minX - visible.minX) <= 8
+                && abs(activeWindow.frame.minY - visible.minY) <= 8
+                && abs(activeWindow.frame.width - visible.width) <= 8
+                && activeWindow.frame.maxY > usable.maxY + 8
+                && abs(activeWindow.frame.maxY - visible.maxY) <= 12
+            if coversUnderTaskbar && (activeWindow.failedVisibleFrameClamp || !taskbarConfig.constrainVisibleFrameWindows) {
+                ids.insert(display.id)
+            }
         }
         for display in environment.displays where !ids.contains(display.id) {
             let hasFullScreenCover = stack.contains { entry in
                 guard entry.layer == 0,
-                      WindowGeometry.close(entry.frame, to: display.bounds, tolerance: 2),
-                      entry.owner != "Finder", entry.owner != "Window Server", entry.owner != "Dock" else { return false }
-                return environment.applications.contains { $0.pid == entry.pid && $0.regular && !$0.hidden }
+                      entry.frame.width >= display.bounds.width - 6,
+                      entry.frame.height >= display.bounds.height - 6,
+                      entry.frame.minY <= display.bounds.minY + 4,
+                      entry.owner != "Window Server", entry.owner != "Dock" else { return false }
+                if let app = appsByPID[entry.pid] {
+                    if app.bundleID == "com.apple.finder" || app.hidden { return false }
+                }
+                return true
             }
             if hasFullScreenCover { ids.insert(display.id) }
         }

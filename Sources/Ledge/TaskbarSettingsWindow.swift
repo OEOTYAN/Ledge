@@ -2,8 +2,15 @@ import AppKit
 import UniformTypeIdentifiers
 import LedgeCore
 
-final class TaskbarSettingsWindow: NSWindow, NSTableViewDataSource, NSTableViewDelegate {
+final class TaskbarSettingsWindow: NSWindow, NSWindowDelegate, NSTableViewDataSource, NSTableViewDelegate, NSTextFieldDelegate {
+    var onLockScreenNow: (() -> Void)?
+    var onHotkeyRecordingChanged: ((Bool) -> Void)?
+
     private let store: TaskbarStore
+    private let tabSelector = NSSegmentedControl(labels: ["外观", "窗口", "锁屏", "固定与权限"], trackingMode: .selectOne, target: nil, action: nil)
+    private let tabView = NSTabView()
+
+    // Tab 1: Appearance
     private let enabledSwitch = NSSwitch()
     private let windowControlsSwitch = NSSwitch()
     private let heightSlider = NSSlider(value: 44, minValue: 36, maxValue: 56, target: nil, action: nil)
@@ -14,22 +21,40 @@ final class TaskbarSettingsWindow: NSWindow, NSTableViewDataSource, NSTableViewD
     private let clockSwitch = NSSwitch()
     private let clockSecondsSwitch = NSSwitch()
     private let showDesktopSwitch = NSSwitch()
+
+    // Tab 2: Window & Behavior
+    private let middleClickControl = NSSegmentedControl(labels: ["关闭窗口", "新建窗口"], trackingMode: .selectOne, target: nil, action: nil)
     private let hiddenWindowsSwitch = NSSwitch()
     private let allScreensSwitch = NSSwitch()
+    private let constrainVisibleSwitch = NSSwitch()
     private let disableNativeTilingSwitch = NSSwitch()
-    private let middleClickControl = NSSegmentedControl(labels: ["关闭窗口", "新建窗口"], trackingMode: .selectOne, target: nil, action: nil)
+
+    // Tab 3: Lock Screen
+    private let lockEnabledSwitch = NSSwitch()
+    private let lockRequireAuthSwitch = NSSwitch()
+    private let lockPreventSleepSwitch = NSSwitch()
+    private let lockBgControl = NSSegmentedControl(labels: ["壁纸模糊（Windows 风格）", "深色极简"], trackingMode: .selectOne, target: nil, action: nil)
+    private let lockHotkeyButton = NSButton(title: "⇧⌘L", target: nil, action: nil)
+    private let lockMessageField = NSTextField()
+    private var hotkeyMonitor: Any?
+    private var recordingHotkey = false
+
+    // Tab 4: Pinned & Permissions
     private let pinnedTable = NSTableView()
     private let accessibilityStatusLabel = NSTextField(labelWithString: "")
     private let fullDiskStatusLabel = NSTextField(labelWithString: "")
 
+    private let contentWidth: CGFloat = 532
+
     init(store: TaskbarStore) {
         self.store = store
         super.init(
-            contentRect: CGRect(x: 0, y: 0, width: 520, height: 740),
+            contentRect: CGRect(x: 0, y: 0, width: 580, height: 470),
             styleMask: [.titled, .closable],
             backing: .buffered,
             defer: false
         )
+        delegate = self
         title = "Ledge 设置"
         isReleasedWhenClosed = false
         buildUI()
@@ -37,11 +62,16 @@ final class TaskbarSettingsWindow: NSWindow, NSTableViewDataSource, NSTableViewD
     }
 
     func present() {
+        stopRecordingHotkey()
         syncFromStore()
         center()
         NSApp.activate(ignoringOtherApps: true)
         makeKeyAndOrderFront(nil)
         orderFrontRegardless()
+    }
+
+    func windowWillClose(_ notification: Notification) {
+        stopRecordingHotkey()
     }
 
     func syncFromStore() {
@@ -57,22 +87,101 @@ final class TaskbarSettingsWindow: NSWindow, NSTableViewDataSource, NSTableViewD
         clockSecondsSwitch.state = config.showClockSeconds ? .on : .off
         clockSecondsSwitch.isEnabled = config.showClock
         showDesktopSwitch.state = config.showDesktopCorner ? .on : .off
+
+        middleClickControl.selectedSegment = config.middleClickAction == .closeWindow ? 0 : 1
         hiddenWindowsSwitch.state = config.showHiddenWindows ? .on : .off
         allScreensSwitch.state = config.showWindowsFromAllScreens ? .on : .off
+        constrainVisibleSwitch.state = config.constrainVisibleFrameWindows ? .on : .off
         disableNativeTilingSwitch.state = Self.isNativeEdgeTilingDisabled() ? .on : .off
-        middleClickControl.selectedSegment = config.middleClickAction == .closeWindow ? 0 : 1
+
+        let lock = config.lockScreen
+        lockEnabledSwitch.state = lock.enabled ? .on : .off
+        lockRequireAuthSwitch.state = lock.requireAuthentication ? .on : .off
+        lockPreventSleepSwitch.state = lock.preventSleep ? .on : .off
+        lockBgControl.selectedSegment = lock.backgroundStyle == .wallpaper ? 0 : 1
+        if !recordingHotkey {
+            lockHotkeyButton.title = lock.hotkey.displayString
+        }
+        if lockMessageField.stringValue != lock.customMessage {
+            lockMessageField.stringValue = lock.customMessage
+        }
+
         refreshPermissionStatus()
         pinnedTable.reloadData()
     }
 
-    private func buildUI() {
-        let container = NSStackView()
-        container.orientation = .vertical
-        container.alignment = .leading
-        container.spacing = 12
-        container.edgeInsets = NSEdgeInsets(top: 18, left: 22, bottom: 18, right: 22)
-        container.translatesAutoresizingMaskIntoConstraints = false
+    // MARK: - UI Construction (Clean 4-Tab Layout, Zero Scrolling Required)
 
+    private func buildUI() {
+        let root = NSView(frame: CGRect(x: 0, y: 0, width: 580, height: 470))
+
+        tabSelector.selectedSegment = 0
+        tabSelector.segmentStyle = .texturedRounded
+        tabSelector.target = self
+        tabSelector.action = #selector(tabChanged)
+        tabSelector.translatesAutoresizingMaskIntoConstraints = false
+
+        let topDivider = NSBox()
+        topDivider.boxType = .separator
+        topDivider.translatesAutoresizingMaskIntoConstraints = false
+
+        tabView.tabViewType = .noTabsNoBorder
+        tabView.translatesAutoresizingMaskIntoConstraints = false
+        tabView.addTabViewItem(makeTabItem(id: "appearance", view: buildAppearanceTab()))
+        tabView.addTabViewItem(makeTabItem(id: "window", view: buildWindowTab()))
+        tabView.addTabViewItem(makeTabItem(id: "lock", view: buildLockTab()))
+        tabView.addTabViewItem(makeTabItem(id: "pins", view: buildPinsAndPermissionsTab()))
+
+        root.addSubview(tabSelector)
+        root.addSubview(topDivider)
+        root.addSubview(tabView)
+
+        NSLayoutConstraint.activate([
+            tabSelector.topAnchor.constraint(equalTo: root.topAnchor, constant: 14),
+            tabSelector.centerXAnchor.constraint(equalTo: root.centerXAnchor),
+            tabSelector.widthAnchor.constraint(equalToConstant: 420),
+
+            topDivider.topAnchor.constraint(equalTo: tabSelector.bottomAnchor, constant: 12),
+            topDivider.leadingAnchor.constraint(equalTo: root.leadingAnchor),
+            topDivider.trailingAnchor.constraint(equalTo: root.trailingAnchor),
+
+            tabView.topAnchor.constraint(equalTo: topDivider.bottomAnchor, constant: 6),
+            tabView.leadingAnchor.constraint(equalTo: root.leadingAnchor),
+            tabView.trailingAnchor.constraint(equalTo: root.trailingAnchor),
+            tabView.bottomAnchor.constraint(equalTo: root.bottomAnchor)
+        ])
+
+        contentView = root
+    }
+
+    private func makeTabItem(id: String, view: NSView) -> NSTabViewItem {
+        let item = NSTabViewItem(identifier: id)
+        item.view = view
+        return item
+    }
+
+    private func makeTabStack() -> NSStackView {
+        let stack = NSStackView()
+        stack.orientation = .vertical
+        stack.alignment = .leading
+        stack.spacing = 12
+        stack.edgeInsets = NSEdgeInsets(top: 16, left: 24, bottom: 18, right: 24)
+        stack.translatesAutoresizingMaskIntoConstraints = false
+        return stack
+    }
+
+    private func wrapTabStack(_ stack: NSStackView) -> NSView {
+        let host = NSView()
+        host.addSubview(stack)
+        NSLayoutConstraint.activate([
+            stack.topAnchor.constraint(equalTo: host.topAnchor),
+            stack.leadingAnchor.constraint(equalTo: host.leadingAnchor),
+            stack.trailingAnchor.constraint(equalTo: host.trailingAnchor)
+        ])
+        return host
+    }
+
+    private func buildAppearanceTab() -> NSView {
         enabledSwitch.target = self; enabledSwitch.action = #selector(toggleChanged)
         windowControlsSwitch.target = self; windowControlsSwitch.action = #selector(toggleChanged)
         heightSlider.target = self; heightSlider.action = #selector(heightChanged)
@@ -83,19 +192,16 @@ final class TaskbarSettingsWindow: NSWindow, NSTableViewDataSource, NSTableViewD
         clockSwitch.target = self; clockSwitch.action = #selector(toggleChanged)
         clockSecondsSwitch.target = self; clockSecondsSwitch.action = #selector(toggleChanged)
         showDesktopSwitch.target = self; showDesktopSwitch.action = #selector(toggleChanged)
-        hiddenWindowsSwitch.target = self; hiddenWindowsSwitch.action = #selector(toggleChanged)
-        allScreensSwitch.target = self; allScreensSwitch.action = #selector(toggleChanged)
-        disableNativeTilingSwitch.target = self; disableNativeTilingSwitch.action = #selector(nativeTilingToggled)
-        middleClickControl.target = self; middleClickControl.action = #selector(middleClickChanged)
 
         let heightStack = NSStackView(views: [heightSlider, heightValueLabel])
         heightStack.orientation = .horizontal
         heightStack.spacing = 8
-        heightSlider.widthAnchor.constraint(equalToConstant: 150).isActive = true
-        heightValueLabel.widthAnchor.constraint(equalToConstant: 46).isActive = true
+        heightSlider.widthAnchor.constraint(equalToConstant: 160).isActive = true
+        heightValueLabel.widthAnchor.constraint(equalToConstant: 44).isActive = true
         heightValueLabel.alignment = .right
         heightValueLabel.font = .monospacedDigitSystemFont(ofSize: 12, weight: .regular)
 
+        let stack = makeTabStack()
         let rows: [(String, NSView)] = [
             ("启用内置任务栏", enabledSwitch),
             ("显示右上角窗口控制按钮", windowControlsSwitch),
@@ -105,22 +211,107 @@ final class TaskbarSettingsWindow: NSWindow, NSTableViewDataSource, NSTableViewD
             ("显示未读角标", badgesSwitch),
             ("右侧显示时间日期", clockSwitch),
             ("时间显示秒", clockSecondsSwitch),
-            ("右下角“显示桌面”热区", showDesktopSwitch),
-            ("中键点击图标", middleClickControl),
+            ("右下角“显示桌面”热区", showDesktopSwitch)
+        ]
+        for (label, control) in rows {
+            stack.addArrangedSubview(makeSettingRow(label: label, control: control))
+        }
+        return wrapTabStack(stack)
+    }
+
+    private func buildWindowTab() -> NSView {
+        middleClickControl.target = self; middleClickControl.action = #selector(middleClickChanged)
+        hiddenWindowsSwitch.target = self; hiddenWindowsSwitch.action = #selector(toggleChanged)
+        allScreensSwitch.target = self; allScreensSwitch.action = #selector(toggleChanged)
+        constrainVisibleSwitch.target = self; constrainVisibleSwitch.action = #selector(toggleChanged)
+        disableNativeTilingSwitch.target = self; disableNativeTilingSwitch.action = #selector(nativeTilingToggled)
+
+        let stack = makeTabStack()
+        stack.spacing = 14
+        let rows: [(String, NSView)] = [
+            ("中键点击任务栏图标", middleClickControl),
             ("显示已隐藏应用的窗口", hiddenWindowsSwitch),
-            ("多屏显示所有屏幕窗口", allScreensSwitch),
+            ("多屏在每个屏幕显示全部窗口", allScreensSwitch),
+            ("铺满屏幕的窗口自动避让底部任务栏", constrainVisibleSwitch),
             ("禁用 macOS 原生拖边平铺（避免冲突）", disableNativeTilingSwitch)
         ]
         for (label, control) in rows {
-            container.addArrangedSubview(makeSettingRow(label: label, control: control))
+            stack.addArrangedSubview(makeSettingRow(label: label, control: control))
         }
 
-        let pinHeader = NSTextField(labelWithString: "底部任务栏固定应用（与“开始”菜单固定列表独立，支持任务栏拖拽排序）")
+        let tip = NSTextField(wrappingLabelWithString: "说明：当会议软件或应用自行铺满桌面并被任务栏遮挡底部工具栏时，开启“自动避让底部任务栏”会将其贴齐任务栏上沿；真正全屏（如视频全屏）会自动隐藏任务栏。")
+        tip.font = .systemFont(ofSize: 12)
+        tip.textColor = .secondaryLabelColor
+        tip.translatesAutoresizingMaskIntoConstraints = false
+        tip.widthAnchor.constraint(equalToConstant: contentWidth).isActive = true
+        stack.addArrangedSubview(tip)
+        return wrapTabStack(stack)
+    }
+
+    private func buildLockTab() -> NSView {
+        lockEnabledSwitch.target = self; lockEnabledSwitch.action = #selector(lockSettingChanged)
+        lockRequireAuthSwitch.target = self; lockRequireAuthSwitch.action = #selector(lockSettingChanged)
+        lockPreventSleepSwitch.target = self; lockPreventSleepSwitch.action = #selector(lockSettingChanged)
+        lockBgControl.target = self; lockBgControl.action = #selector(lockSettingChanged)
+        lockHotkeyButton.bezelStyle = .rounded
+        lockHotkeyButton.target = self; lockHotkeyButton.action = #selector(hotkeyButtonClicked)
+        lockHotkeyButton.widthAnchor.constraint(equalToConstant: 124).isActive = true
+
+        let resetHotkeyBtn = NSButton(title: "默认", target: self, action: #selector(resetLockHotkey))
+        resetHotkeyBtn.bezelStyle = .rounded
+        let hotkeyRow = NSStackView(views: [lockHotkeyButton, resetHotkeyBtn])
+        hotkeyRow.orientation = .horizontal
+        hotkeyRow.spacing = 6
+
+        lockMessageField.placeholderString = "可选：例如 后台任务运行中，请勿关闭"
+        lockMessageField.delegate = self
+        lockMessageField.translatesAutoresizingMaskIntoConstraints = false
+        lockMessageField.widthAnchor.constraint(equalToConstant: 290).isActive = true
+
+        let stack = makeTabStack()
+        stack.spacing = 13
+        let rows: [(String, NSView)] = [
+            ("启用 Windows 风格隐私锁屏", lockEnabledSwitch),
+            ("全局锁屏快捷键", hotkeyRow),
+            ("解锁需要触控 ID 或系统密码", lockRequireAuthSwitch),
+            ("锁屏期间保持唤醒（防休眠/屏保）", lockPreventSleepSwitch),
+            ("锁屏背景样式", lockBgControl),
+            ("锁屏状态提示语", lockMessageField)
+        ]
+        for (label, control) in rows {
+            stack.addArrangedSubview(makeSettingRow(label: label, control: control))
+        }
+
+        let lockNowBtn = NSButton(title: "立即锁屏", target: self, action: #selector(lockNowClicked))
+        lockNowBtn.bezelStyle = .rounded
+        lockNowBtn.keyEquivalent = ""
+
+        let note = NSTextField(wrappingLabelWithString: "隐私锁屏会全屏遮挡桌面、拦截键鼠误触并阻止屏幕休眠，让 Agent / 编译 / 下载任务持续运行。解锁支持触控 ID 或系统密码。")
+        note.font = .systemFont(ofSize: 12)
+        note.textColor = .secondaryLabelColor
+        note.translatesAutoresizingMaskIntoConstraints = false
+        note.widthAnchor.constraint(equalToConstant: contentWidth).isActive = true
+
+        let actionRow = NSStackView(views: [lockNowBtn, NSView()])
+        actionRow.orientation = .horizontal
+        actionRow.translatesAutoresizingMaskIntoConstraints = false
+        actionRow.widthAnchor.constraint(equalToConstant: contentWidth).isActive = true
+
+        stack.addArrangedSubview(note)
+        stack.addArrangedSubview(actionRow)
+        return wrapTabStack(stack)
+    }
+
+    private func buildPinsAndPermissionsTab() -> NSView {
+        let stack = makeTabStack()
+        stack.spacing = 10
+
+        let pinHeader = NSTextField(labelWithString: "底部任务栏固定应用（与启动器固定列表独立，支持任务栏拖拽排序）")
         pinHeader.font = .systemFont(ofSize: 12.5, weight: .semibold)
-        container.addArrangedSubview(pinHeader)
+        stack.addArrangedSubview(pinHeader)
 
         let column = NSTableColumn(identifier: NSUserInterfaceItemIdentifier("App"))
-        column.width = 450
+        column.width = contentWidth - 20
         pinnedTable.addTableColumn(column)
         pinnedTable.headerView = nil
         pinnedTable.rowHeight = 28
@@ -133,10 +324,10 @@ final class TaskbarSettingsWindow: NSWindow, NSTableViewDataSource, NSTableViewD
         tableScroll.borderType = .bezelBorder
         tableScroll.translatesAutoresizingMaskIntoConstraints = false
         NSLayoutConstraint.activate([
-            tableScroll.widthAnchor.constraint(equalToConstant: 476),
-            tableScroll.heightAnchor.constraint(equalToConstant: 132)
+            tableScroll.widthAnchor.constraint(equalToConstant: contentWidth),
+            tableScroll.heightAnchor.constraint(equalToConstant: 170)
         ])
-        container.addArrangedSubview(tableScroll)
+        stack.addArrangedSubview(tableScroll)
 
         let addBtn = NSButton(title: "添加应用...", target: self, action: #selector(addPinnedApp))
         let removeBtn = NSButton(title: "移除", target: self, action: #selector(removePinnedApp))
@@ -146,48 +337,45 @@ final class TaskbarSettingsWindow: NSWindow, NSTableViewDataSource, NSTableViewD
 
         let btnRow = NSStackView(views: [addBtn, removeBtn, upBtn, downBtn, NSView(), resetBtn])
         btnRow.orientation = .horizontal
-        btnRow.spacing = 6
+        btnRow.spacing = 8
         btnRow.translatesAutoresizingMaskIntoConstraints = false
-        btnRow.widthAnchor.constraint(equalToConstant: 476).isActive = true
-        container.addArrangedSubview(btnRow)
+        btnRow.widthAnchor.constraint(equalToConstant: contentWidth).isActive = true
+        stack.addArrangedSubview(btnRow)
+
+        let divider = NSBox()
+        divider.boxType = .separator
+        divider.translatesAutoresizingMaskIntoConstraints = false
+        divider.widthAnchor.constraint(equalToConstant: contentWidth).isActive = true
+        stack.addArrangedSubview(divider)
 
         let permHeader = NSTextField(labelWithString: "系统权限（开启完全磁盘访问后不再反复弹窗询问桌面/文稿/下载）")
-        permHeader.font = .systemFont(ofSize: 12, weight: .semibold)
-        container.addArrangedSubview(permHeader)
+        permHeader.font = .systemFont(ofSize: 12.5, weight: .semibold)
+        stack.addArrangedSubview(permHeader)
 
         accessibilityStatusLabel.font = .systemFont(ofSize: 12)
         fullDiskStatusLabel.font = .systemFont(ofSize: 12)
+        let statusRow = NSStackView(views: [accessibilityStatusLabel, fullDiskStatusLabel, NSView()])
+        statusRow.orientation = .horizontal
+        statusRow.spacing = 18
+        statusRow.translatesAutoresizingMaskIntoConstraints = false
+        statusRow.widthAnchor.constraint(equalToConstant: contentWidth).isActive = true
+        stack.addArrangedSubview(statusRow)
 
         let openAXBtn = NSButton(title: "辅助功能", target: self, action: #selector(openAccessibilitySettings))
         let openFDABtn = NSButton(title: "完全磁盘访问", target: self, action: #selector(openFullDiskAccessSettings))
-        let revealAppBtn = NSButton(title: "定位 App", target: self, action: #selector(revealApp))
+        let revealAppBtn = NSButton(title: "定位 Ledge.app", target: self, action: #selector(revealApp))
         revealAppBtn.toolTip = "在访达中选中 Ledge.app，可直接拖入“完全磁盘访问”列表"
         let openAutoBtn = NSButton(title: "自动化", target: self, action: #selector(openAutomationSettings))
         let requestAllBtn = NSButton(title: "一键申请权限", target: self, action: #selector(requestAllPermissions))
 
-        let statusRow = NSStackView(views: [accessibilityStatusLabel, fullDiskStatusLabel, NSView()])
-        statusRow.orientation = .horizontal
-        statusRow.spacing = 16
-        statusRow.translatesAutoresizingMaskIntoConstraints = false
-        statusRow.widthAnchor.constraint(equalToConstant: 476).isActive = true
-        container.addArrangedSubview(statusRow)
+        let permRow1 = NSStackView(views: [openAXBtn, openFDABtn, revealAppBtn, openAutoBtn, requestAllBtn, NSView()])
+        permRow1.orientation = .horizontal
+        permRow1.spacing = 8
+        permRow1.translatesAutoresizingMaskIntoConstraints = false
+        permRow1.widthAnchor.constraint(equalToConstant: contentWidth).isActive = true
+        stack.addArrangedSubview(permRow1)
 
-        let permButtons = NSStackView(views: [openAXBtn, openFDABtn, revealAppBtn, openAutoBtn, requestAllBtn])
-        permButtons.orientation = .horizontal
-        permButtons.spacing = 6
-        permButtons.translatesAutoresizingMaskIntoConstraints = false
-        permButtons.widthAnchor.constraint(equalToConstant: 476).isActive = true
-        container.addArrangedSubview(permButtons)
-
-        let root = NSView(frame: contentLayoutRect)
-        root.addSubview(container)
-        NSLayoutConstraint.activate([
-            container.topAnchor.constraint(equalTo: root.topAnchor),
-            container.leadingAnchor.constraint(equalTo: root.leadingAnchor),
-            container.trailingAnchor.constraint(equalTo: root.trailingAnchor),
-            container.bottomAnchor.constraint(equalTo: root.bottomAnchor)
-        ])
-        contentView = root
+        return wrapTabStack(stack)
     }
 
     private func makeSettingRow(label: String, control: NSView) -> NSView {
@@ -197,8 +385,19 @@ final class TaskbarSettingsWindow: NSWindow, NSTableViewDataSource, NSTableViewD
         row.orientation = .horizontal
         row.alignment = .centerY
         row.translatesAutoresizingMaskIntoConstraints = false
-        row.widthAnchor.constraint(equalToConstant: 476).isActive = true
+        row.widthAnchor.constraint(equalToConstant: contentWidth).isActive = true
         return row
+    }
+
+    // MARK: - Actions
+
+    @objc private func tabChanged() {
+        stopRecordingHotkey()
+        tabView.selectTabViewItem(at: tabSelector.selectedSegment)
+        if tabSelector.selectedSegment == 3 {
+            refreshPermissionStatus()
+            pinnedTable.reloadData()
+        }
     }
 
     @objc private func toggleChanged() {
@@ -213,6 +412,7 @@ final class TaskbarSettingsWindow: NSWindow, NSTableViewDataSource, NSTableViewD
             config.showDesktopCorner = showDesktopSwitch.state == .on
             config.showHiddenWindows = hiddenWindowsSwitch.state == .on
             config.showWindowsFromAllScreens = allScreensSwitch.state == .on
+            config.constrainVisibleFrameWindows = constrainVisibleSwitch.state == .on
         }
         clockSecondsSwitch.isEnabled = clockSwitch.state == .on
     }
@@ -229,9 +429,75 @@ final class TaskbarSettingsWindow: NSWindow, NSTableViewDataSource, NSTableViewD
     }
 
     @objc private func nativeTilingToggled() {
-        let disable = disableNativeTilingSwitch.state == .on
-        Self.setNativeEdgeTilingDisabled(disable)
+        Self.setNativeEdgeTilingDisabled(disableNativeTilingSwitch.state == .on)
     }
+
+    @objc private func lockSettingChanged() {
+        store.update { config in
+            config.lockScreen.enabled = lockEnabledSwitch.state == .on
+            config.lockScreen.requireAuthentication = lockRequireAuthSwitch.state == .on
+            config.lockScreen.preventSleep = lockPreventSleepSwitch.state == .on
+            config.lockScreen.backgroundStyle = lockBgControl.selectedSegment == 0 ? .wallpaper : .minimalDark
+        }
+    }
+
+    func controlTextDidChange(_ obj: Notification) {
+        guard obj.object as? NSTextField === lockMessageField else { return }
+        let text = lockMessageField.stringValue
+        store.update { $0.lockScreen.customMessage = text }
+    }
+
+    @objc private func hotkeyButtonClicked() {
+        if recordingHotkey {
+            stopRecordingHotkey()
+        } else {
+            startRecordingHotkey()
+        }
+    }
+
+    @objc private func resetLockHotkey() {
+        stopRecordingHotkey()
+        store.update { $0.lockScreen.hotkey = .defaultHotkey }
+        lockHotkeyButton.title = LockScreenHotkey.defaultHotkey.displayString
+    }
+
+    @objc private func lockNowClicked() {
+        stopRecordingHotkey()
+        orderOut(nil)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.08) { [weak self] in
+            self?.onLockScreenNow?()
+        }
+    }
+
+    private func startRecordingHotkey() {
+        recordingHotkey = true
+        onHotkeyRecordingChanged?(true)
+        lockHotkeyButton.title = "请按快捷键..."
+        hotkeyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
+            guard let self, self.recordingHotkey else { return event }
+            if event.keyCode == 53 { // Esc cancels recording
+                self.stopRecordingHotkey()
+                return nil
+            }
+            let flags = UInt64(event.modifierFlags.rawValue) & LockScreenHotkey.relevantMask
+            guard flags != 0 else { NSSound.beep(); return nil }
+            let recorded = LockScreenHotkey(keyCode: event.keyCode, modifiers: flags)
+            self.store.update { $0.lockScreen.hotkey = recorded }
+            self.stopRecordingHotkey()
+            return nil
+        }
+    }
+
+    private func stopRecordingHotkey() {
+        guard recordingHotkey else { return }
+        recordingHotkey = false
+        onHotkeyRecordingChanged?(false)
+        if let hotkeyMonitor { NSEvent.removeMonitor(hotkeyMonitor) }
+        hotkeyMonitor = nil
+        lockHotkeyButton.title = store.configuration.lockScreen.hotkey.displayString
+    }
+
+    // MARK: - Permissions
 
     func refreshPermissionStatus() {
         let axGranted = AXIsProcessTrusted()
@@ -300,6 +566,8 @@ final class TaskbarSettingsWindow: NSWindow, NSTableViewDataSource, NSTableViewD
         reload.arguments = ["WindowManager"]
         try? reload.run()
     }
+
+    // MARK: - Pinned Apps Table
 
     @objc private func addPinnedApp() {
         let panel = NSOpenPanel()

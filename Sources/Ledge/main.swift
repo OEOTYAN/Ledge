@@ -8,6 +8,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var panels: [UInt64: WindowControlsPanel] = [:]
     private let taskbarStore = TaskbarStore()
     private lazy var taskbarController = TaskbarController(store: taskbarStore)
+    private lazy var lockScreenController = LockScreenController(store: taskbarStore)
     private var statusItem: NSStatusItem?
     private var permissionWindow: NSWindow?
     private var permissionTimer: Timer?
@@ -53,6 +54,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     func applicationWillTerminate(_ notification: Notification) {
         service?.stop()
+        lockScreenController.stop()
         taskbarController.hideAll()
         maintenanceTimer?.invalidate()
         permissionTimer?.invalidate()
@@ -66,6 +68,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         guard allowed != trusted || (!allowed && permissionWindow == nil) else { return }
         trusted = allowed
         configureStatusMenu()
+        lockScreenController.setTrusted(allowed)
         if allowed {
             permissionWindow?.close()
             permissionWindow = nil
@@ -115,6 +118,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     @objc private func screensChanged() {
         guard trusted else { return }
+        lockScreenController.screensChanged()
         service?.update(environment: .capture(), force: true)
     }
 
@@ -135,6 +139,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             guard let self else { return }
             self.service?.updateTaskbarConfiguration(config)
             self.taskbarController.configurationChanged()
+            self.lockScreenController.configurationChanged()
             if !config.showWindowControls {
                 for panel in self.panels.values { panel.hide() }
             } else if let snapshot = self.lastSnapshot {
@@ -170,6 +175,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         taskbarController.onOwnWindowIDsChanged = { [weak self] ids in
             self?.updateOwnWindowIDs(taskbarIDs: ids)
+        }
+        taskbarController.onLockScreen = { [weak self] in
+            self?.lockScreenController.lock()
+        }
+        taskbarController.onHotkeyRecordingChanged = { [weak self] recording in
+            self?.lockScreenController.isRecordingHotkey = recording
         }
         taskbarController.onQuitApp = { [weak self] in
             self?.quit()
@@ -266,6 +277,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let settingsItem = NSMenuItem(title: "任务栏设置...", action: #selector(openTaskbarSettings), keyEquivalent: ",")
         settingsItem.target = self
         menu.addItem(settingsItem)
+        let lockHotkey = taskbarStore.configuration.lockScreen.hotkey.displayString
+        let lockItem = NSMenuItem(title: "隐私锁屏（\(lockHotkey)）", action: #selector(triggerLockScreen), keyEquivalent: "")
+        lockItem.target = self
+        lockItem.isEnabled = trusted
+        menu.addItem(lockItem)
         let permItem = NSMenuItem(title: "申请系统权限 / 打开完全磁盘访问...", action: #selector(requestAllPermissions), keyEquivalent: "")
         permItem.target = self
         menu.addItem(permItem)
@@ -324,6 +340,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     @objc private func openTaskbarSettings() {
         taskbarController.openSettings()
+    }
+
+    @objc private func triggerLockScreen() {
+        lockScreenController.lock()
     }
 
     @objc private func requestAllPermissions() {

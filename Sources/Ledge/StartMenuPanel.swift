@@ -14,6 +14,7 @@ private enum RecommendedEntry {
 
 final class StartMenuPanel: NSPanel, NSWindowDelegate, NSTextFieldDelegate, NSTableViewDataSource, NSTableViewDelegate {
     var onOpenSettings: (() -> Void)?
+    var onLockScreen: (() -> Void)?
     var onAppLaunched: ((String?) -> Void)?
     var onDismissed: (() -> Void)?
 
@@ -710,7 +711,11 @@ final class StartMenuPanel: NSPanel, NSWindowDelegate, NSTextFieldDelegate, NSTa
             self?.dismiss()
             NSWorkspace.shared.open(FileManager.default.homeDirectoryForCurrentUser)
         })
-        menu.addItem(makeMenuItem("锁定屏幕") { [weak self] in
+        menu.addItem(makeMenuItem("隐私锁屏（保持后台运行）") { [weak self] in
+            self?.dismiss()
+            DispatchQueue.main.async { self?.onLockScreen?() }
+        })
+        menu.addItem(makeMenuItem("系统锁屏") { [weak self] in
             self?.dismiss()
             self?.runSystemAction(.lockScreen)
         })
@@ -719,7 +724,12 @@ final class StartMenuPanel: NSPanel, NSWindowDelegate, NSTextFieldDelegate, NSTa
 
     private func showPowerMenu(anchor: NSView) {
         let menu = NSMenu()
-        menu.addItem(makeMenuItem("锁定屏幕") { [weak self] in
+        let hotkeyText = store.configuration.lockScreen.hotkey.displayString
+        menu.addItem(makeMenuItem("隐私锁屏（\(hotkeyText) · 保持唤醒）") { [weak self] in
+            self?.dismiss()
+            DispatchQueue.main.async { self?.onLockScreen?() }
+        })
+        menu.addItem(makeMenuItem("系统锁屏（休眠显示器）") { [weak self] in
             self?.dismiss()
             self?.runSystemAction(.lockScreen)
         })

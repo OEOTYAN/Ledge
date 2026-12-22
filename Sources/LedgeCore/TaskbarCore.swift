@@ -60,11 +60,13 @@ public struct TaskbarConfiguration: Codable, Equatable {
     public var showDesktopCorner: Bool
     public var showHiddenWindows: Bool
     public var showWindowsFromAllScreens: Bool
+    public var constrainVisibleFrameWindows: Bool
     public var middleClickAction: TaskbarMiddleClickAction
     public var pinnedApps: [PinnedApp]
     public var startPinnedApps: [String]
     public var recentStartApps: [String]
     public var blacklistedBundleIDs: [String]
+    public var lockScreen: LockScreenConfiguration
 
     public var clampedBarHeight: CGFloat {
         min(max(round(barHeight), Self.minBarHeight), Self.maxBarHeight)
@@ -82,11 +84,13 @@ public struct TaskbarConfiguration: Codable, Equatable {
         showDesktopCorner: Bool = true,
         showHiddenWindows: Bool = true,
         showWindowsFromAllScreens: Bool = false,
+        constrainVisibleFrameWindows: Bool = true,
         middleClickAction: TaskbarMiddleClickAction = .closeWindow,
         pinnedApps: [PinnedApp] = defaultPinnedApps,
         startPinnedApps: [String] = defaultStartPinnedBundleIDs,
         recentStartApps: [String] = [],
-        blacklistedBundleIDs: [String] = defaultBlacklist
+        blacklistedBundleIDs: [String] = defaultBlacklist,
+        lockScreen: LockScreenConfiguration = LockScreenConfiguration()
     ) {
         self.enabled = enabled
         self.showWindowControls = showWindowControls
@@ -99,18 +103,20 @@ public struct TaskbarConfiguration: Codable, Equatable {
         self.showDesktopCorner = showDesktopCorner
         self.showHiddenWindows = showHiddenWindows
         self.showWindowsFromAllScreens = showWindowsFromAllScreens
+        self.constrainVisibleFrameWindows = constrainVisibleFrameWindows
         self.middleClickAction = middleClickAction
         self.pinnedApps = pinnedApps
         self.startPinnedApps = startPinnedApps
         self.recentStartApps = recentStartApps
         self.blacklistedBundleIDs = blacklistedBundleIDs
+        self.lockScreen = lockScreen
     }
 
     private enum CodingKeys: String, CodingKey {
         case enabled, showWindowControls, barHeight, autoHide
         case showStartButton, showAppBadges, showClock, showClockSeconds, showDesktopCorner
-        case showHiddenWindows, showWindowsFromAllScreens, middleClickAction
-        case pinnedApps, startPinnedApps, recentStartApps, blacklistedBundleIDs
+        case showHiddenWindows, showWindowsFromAllScreens, constrainVisibleFrameWindows, middleClickAction
+        case pinnedApps, startPinnedApps, recentStartApps, blacklistedBundleIDs, lockScreen
     }
 
     public init(from decoder: Decoder) throws {
@@ -126,11 +132,13 @@ public struct TaskbarConfiguration: Codable, Equatable {
         showDesktopCorner = try container.decodeIfPresent(Bool.self, forKey: .showDesktopCorner) ?? true
         showHiddenWindows = try container.decodeIfPresent(Bool.self, forKey: .showHiddenWindows) ?? true
         showWindowsFromAllScreens = try container.decodeIfPresent(Bool.self, forKey: .showWindowsFromAllScreens) ?? false
+        constrainVisibleFrameWindows = try container.decodeIfPresent(Bool.self, forKey: .constrainVisibleFrameWindows) ?? true
         middleClickAction = try container.decodeIfPresent(TaskbarMiddleClickAction.self, forKey: .middleClickAction) ?? .closeWindow
         pinnedApps = try container.decodeIfPresent([PinnedApp].self, forKey: .pinnedApps) ?? Self.defaultPinnedApps
         startPinnedApps = try container.decodeIfPresent([String].self, forKey: .startPinnedApps) ?? Self.defaultStartPinnedBundleIDs
         recentStartApps = try container.decodeIfPresent([String].self, forKey: .recentStartApps) ?? []
         blacklistedBundleIDs = try container.decodeIfPresent([String].self, forKey: .blacklistedBundleIDs) ?? Self.defaultBlacklist
+        lockScreen = try container.decodeIfPresent(LockScreenConfiguration.self, forKey: .lockScreen) ?? LockScreenConfiguration()
     }
 }
 

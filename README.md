@@ -5,7 +5,7 @@
 <h1 align="center">Ledge</h1>
 
 <p align="center">
-  <strong>A native, Windows-style taskbar, app launcher, edge window snapping, and top-right window controls for macOS.</strong>
+  <strong>A native, Windows-style taskbar, app launcher, edge window snapping, top-right window controls, and keep-awake lock screen for macOS.</strong>
 </p>
 
 <p align="center">
@@ -23,7 +23,7 @@
 
 ## Overview
 
-**Ledge** brings familiar **Windows-style desktop window management** to macOS in a single lightweight native AppKit app — combining a bottom taskbar, Start-style app launcher, top-right minimize/maximize/close controls, Aero-style edge snapping, and drag-to-restore under one unified event-driven window service.
+**Ledge** brings familiar **Windows-style desktop ergonomics** to macOS in a single lightweight native AppKit app — combining a bottom taskbar, Start-style app launcher, top-right minimize/maximize/close controls, edge snapping, drag-to-restore, and a Windows-style keep-awake privacy lock screen under one unified event-driven service.
 
 Maximized and snapped windows always fit cleanly above the taskbar, remember their pre-maximize and pre-snap dimensions, and never overlap the bar.
 
@@ -47,6 +47,11 @@ Maximized and snapped windows always fit cleanly above the taskbar, remember the
 - **Drag-to-restore from maximized or snapped windows**: drag down from the empty title bar to smoothly restore the window's saved size under your cursor, while passing tabs, toolbars, buttons, text fields, and double-clicks straight through to the app (works with native AppKit, Chromium/Chrome, and Electron apps).
 - **Native edge-tiling conflict toggle**: optionally disable macOS Sequoia+ native edge-drag tiling from Settings.
 
+### Windows-Style Privacy Lock Screen (Keep-Awake)
+- **Full-screen multi-monitor lock screen** (`⇧⌘L` customizable global hotkey, menu bar, or launcher power menu) with a Windows-style large clock, date, blurred desktop wallpaper or minimal dark backdrop, and an optional custom status message pill.
+- **Keeps displays & background tasks awake** via `IOPMAssertion` (`PreventUserIdleDisplaySleep`) so agents, builds, and downloads continue uninterrupted while you step away.
+- **Input blocking + Touch ID / Password unlock**: blocks accidental keyboard and mouse input while locked, and supports native macOS `LocalAuthentication` (Touch ID, Apple Watch, or login password) to unlock.
+
 ## Quick Interaction Guide
 
 | Action | Behavior |
@@ -60,6 +65,7 @@ Maximized and snapped windows always fit cleanly above the taskbar, remember the
 | **Drag window** to screen top / sides / corners | Snap to maximize, left/right half, or quarter screen above the taskbar |
 | **Drag down** from maximized / snapped title bar | Restore saved window size under the cursor |
 | **Click** bottom-right corner sliver | Toggle Show Desktop (minimize all / restore) |
+| **`⇧⌘L`** (customizable) | Lock screen while keeping background tasks & display awake (unlock with Touch ID / password) |
 
 ## Requirements
 
