@@ -525,7 +525,7 @@ final class TaskbarController {
             }
         }
 
-        menu.popUp(positioning: nil, at: NSPoint(x: 0, y: anchor.bounds.height + 6), in: anchor)
+        popUpAbove(menu, anchor: anchor, x: 0)
     }
 
     private func showSingleWindowMenu(_ window: TaskbarWindowSummary, anchor: NSView) {
@@ -551,7 +551,7 @@ final class TaskbarController {
                 self?.onPerformCommand?(.close, window.windowID)
             })
         }
-        menu.popUp(positioning: nil, at: NSPoint(x: 8, y: anchor.bounds.height), in: anchor)
+        popUpAbove(menu, anchor: anchor, x: 8)
     }
 
     private func showBarContextMenu(displayID: UInt32, anchor: NSView, at point: NSPoint) {
@@ -597,7 +597,13 @@ final class TaskbarController {
         menu.addItem(makeMenuItem(title: "退出 Ledge") { [weak self] in
             self?.onQuitApp?()
         })
-        menu.popUp(positioning: nil, at: NSPoint(x: point.x, y: anchor.bounds.height + 6), in: anchor)
+        popUpAbove(menu, anchor: anchor, x: point.x)
+    }
+
+    private func popUpAbove(_ menu: NSMenu, anchor: NSView, x: CGFloat) {
+        menu.update()
+        let y = anchor.bounds.height + 6 + menu.size.height
+        menu.popUp(positioning: nil, at: NSPoint(x: x, y: y), in: anchor)
     }
 
     private func makeMenuItem(title: String, action: @escaping () -> Void) -> NSMenuItem {

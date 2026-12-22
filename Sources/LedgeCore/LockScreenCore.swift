@@ -192,6 +192,9 @@ public struct LockScreenStateMachine: Equatable {
             }
             return .block
         case .authenticating:
+            if configuration.hotkey.matches(keyCode: keyCode, rawModifiers: rawModifiers) {
+                return .triggerUnlock
+            }
             return .passThrough
         }
     }

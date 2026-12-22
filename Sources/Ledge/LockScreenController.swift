@@ -17,6 +17,8 @@ final class LockScreenController {
     private var hasSleepAssertion = false
     private var clockTimer: Timer?
     private var trusted = false
+    private var lockedAt: CFTimeInterval = 0
+    private var activeAuthContext: LAContext?
     var isRecordingHotkey = false
     var onStateChanged: ((LockScreenPhase) -> Void)?
 
@@ -58,6 +60,7 @@ final class LockScreenController {
 
     func lock() {
         guard stateMachine.lock() else { return }
+        lockedAt = CACurrentMediaTime()
         onStateChanged?(stateMachine.phase)
         acquireSleepAssertionIfNeeded()
         rebuildOverlayWindows(animated: true)
@@ -66,7 +69,16 @@ final class LockScreenController {
     }
 
     func requestUnlock() {
-        guard stateMachine.phase == .locked else { return }
+        guard stateMachine.isCoveringScreen else { return }
+        guard CACurrentMediaTime() - lockedAt >= 0.35 else { return }
+
+        // If an earlier LAContext prompt was hidden or lost focus, cancel it and re-present cleanly.
+        if stateMachine.phase == .authenticating {
+            activeAuthContext?.invalidate()
+            activeAuthContext = nil
+            stateMachine.authenticationCancelled()
+        }
+
         let config = store.configuration.lockScreen
         guard config.requireAuthentication else {
             unlockNow()
@@ -81,13 +93,17 @@ final class LockScreenController {
         }
 
         guard stateMachine.beginAuthentication() else { return }
+        activeAuthContext = context
         onStateChanged?(stateMachine.phase)
         setInputBlockTapEnabled(false)
         updateWindowsAuthStatus(authenticating: true)
+        setOverlayLevelForAuthentication(true)
 
         context.evaluatePolicy(.deviceOwnerAuthentication, localizedReason: "解锁 Ledge 锁屏") { [weak self] success, _ in
             DispatchQueue.main.async {
                 guard let self else { return }
+                guard self.activeAuthContext === context else { return }
+                self.activeAuthContext = nil
                 if success {
                     self.stateMachine.authenticationSucceeded()
                     self.finishUnlock()
@@ -95,6 +111,7 @@ final class LockScreenController {
                     self.stateMachine.authenticationCancelled()
                     self.onStateChanged?(self.stateMachine.phase)
                     self.updateWindowsAuthStatus(authenticating: false)
+                    self.setOverlayLevelForAuthentication(false)
                     self.setInputBlockTapEnabled(true)
                     for window in self.windows { window.orderFrontRegardless() }
                 }
@@ -104,6 +121,8 @@ final class LockScreenController {
 
     func unlockNow() {
         guard stateMachine.isCoveringScreen else { return }
+        activeAuthContext?.invalidate()
+        activeAuthContext = nil
         stateMachine.forceUnlock()
         finishUnlock()
     }
@@ -168,6 +187,15 @@ final class LockScreenController {
 
     private func updateWindowsAuthStatus(authenticating: Bool) {
         for win in windows { win.setAuthenticating(authenticating) }
+    }
+
+    private func setOverlayLevelForAuthentication(_ authenticating: Bool) {
+        let targetLevel: NSWindow.Level = authenticating
+            ? .floating
+            : NSWindow.Level(rawValue: NSWindow.Level.statusBar.rawValue + 10)
+        for win in windows {
+            win.level = targetLevel
+        }
     }
 
     private func startClockTimer() {
@@ -304,9 +332,18 @@ final class LockScreenController {
             }
             if type == .keyDown {
                 let keyCode = UInt16(event.getIntegerValueField(.keyboardEventKeycode))
+                let rawFlags = event.flags.rawValue
+                // Always allow macOS system Force Quit (Cmd+Opt+Esc) and System Lock (Ctrl+Cmd+Q)
+                let relevant = rawFlags & LockScreenHotkey.relevantMask
+                if keyCode == 53 && relevant == (LockScreenHotkey.commandFlag | LockScreenHotkey.optionFlag) {
+                    return Unmanaged.passUnretained(event)
+                }
+                if keyCode == 12 && relevant == (LockScreenHotkey.controlFlag | LockScreenHotkey.commandFlag) {
+                    return Unmanaged.passUnretained(event)
+                }
                 let decision = controller.stateMachine.decideKeyDown(
                     keyCode: keyCode,
-                    rawModifiers: event.flags.rawValue,
+                    rawModifiers: rawFlags,
                     configuration: controller.store.configuration.lockScreen
                 )
                 if decision == .triggerUnlock {
@@ -315,10 +352,7 @@ final class LockScreenController {
                 return nil
             }
             if type == .leftMouseUp {
-                let cgPoint = event.location
-                if controller.isPointInUnlockTrigger(cgPoint) {
-                    DispatchQueue.main.async { controller.requestUnlock() }
-                }
+                DispatchQueue.main.async { controller.requestUnlock() }
                 return nil
             }
             return nil
@@ -365,7 +399,7 @@ final class LockScreenController {
 
 // MARK: - Windows 11-Style Full-Screen Lock Window
 
-private final class LockScreenWindow: NSWindow {
+private final class LockScreenWindow: NSPanel {
     var onUnlockRequested: (() -> Void)?
 
     private let isPrimary: Bool
@@ -399,11 +433,11 @@ private final class LockScreenWindow: NSWindow {
         self.showSeconds = showSeconds
         super.init(
             contentRect: screen.frame,
-            styleMask: [.borderless],
+            styleMask: [.borderless, .nonactivatingPanel],
             backing: .buffered,
             defer: false
         )
-        level = .screenSaver
+        level = NSWindow.Level(rawValue: NSWindow.Level.statusBar.rawValue + 10)
         isOpaque = true
         backgroundColor = .black
         hasShadow = false
@@ -417,6 +451,10 @@ private final class LockScreenWindow: NSWindow {
 
     override var canBecomeKey: Bool { false }
     override var canBecomeMain: Bool { false }
+
+    override func mouseUp(with event: NSEvent) {
+        onUnlockRequested?()
+    }
 
     func unlockButtonScreenRect() -> CGRect {
         guard isPrimary else { return .zero }
@@ -678,7 +716,7 @@ private final class LockUnlockPillView: NSView {
         iconView.image = NSImage(systemSymbolName: symbol, accessibilityDescription: "Unlock")?
             .withSymbolConfiguration(.init(pointSize: 14, weight: .medium))
         if authenticating {
-            titleLabel.stringValue = "正在验证身份..."
+            titleLabel.stringValue = "正在验证身份（点此重新弹出）"
         } else {
             titleLabel.stringValue = requiresAuth ? "使用触控 ID 或密码解锁" : "点击解锁"
         }

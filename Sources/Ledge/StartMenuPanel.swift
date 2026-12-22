@@ -719,7 +719,7 @@ final class StartMenuPanel: NSPanel, NSWindowDelegate, NSTextFieldDelegate, NSTa
             self?.dismiss()
             self?.runSystemAction(.lockScreen)
         })
-        menu.popUp(positioning: nil, at: NSPoint(x: 0, y: anchor.bounds.height + 6), in: anchor)
+        popUpAbove(menu, anchor: anchor, x: 0)
     }
 
     private func showPowerMenu(anchor: NSView) {
@@ -746,7 +746,15 @@ final class StartMenuPanel: NSPanel, NSWindowDelegate, NSTextFieldDelegate, NSTa
             self?.dismiss()
             self?.runSystemAction(.shutDown)
         })
-        menu.popUp(positioning: nil, at: NSPoint(x: -70, y: anchor.bounds.height + 6), in: anchor)
+        menu.update()
+        let x = anchor.bounds.width - menu.size.width
+        popUpAbove(menu, anchor: anchor, x: x)
+    }
+
+    private func popUpAbove(_ menu: NSMenu, anchor: NSView, x: CGFloat) {
+        menu.update()
+        let y = anchor.bounds.height + 6 + menu.size.height
+        menu.popUp(positioning: nil, at: NSPoint(x: x, y: y), in: anchor)
     }
 
     private enum PowerAction { case lockScreen, sleep, restart, shutDown }

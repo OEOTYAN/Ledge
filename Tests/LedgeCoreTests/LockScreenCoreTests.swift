@@ -42,6 +42,11 @@ final class LockScreenCoreTests: XCTestCase {
         XCTAssertTrue(sm.isCoveringScreen)
         XCTAssertFalse(sm.shouldBlockInput)
         XCTAssertEqual(sm.decideKeyDown(keyCode: 0, rawModifiers: 0, configuration: config), .passThrough)
+        // Pressing the lock hotkey again while authenticating re-triggers unlock instead of deadlocking
+        XCTAssertEqual(
+            sm.decideKeyDown(keyCode: 37, rawModifiers: LockScreenHotkey.commandFlag | LockScreenHotkey.shiftFlag, configuration: config),
+            .triggerUnlock
+        )
 
         // Cancel returns cleanly to locked input-blocking state
         sm.authenticationCancelled()
