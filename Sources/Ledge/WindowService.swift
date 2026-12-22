@@ -796,14 +796,23 @@ final class WindowService {
         let shouldManagedRestore = drag.managed && drag.restoreCount == 0
             && mouseDown.y >= initial.minY && mouseDown.y <= initial.minY + 68
             && hypot(drag.cursor.x - mouseDown.x, drag.cursor.y - mouseDown.y) >= 4
-        if shouldManagedRestore,
+        let shouldUnmanagedRestore = !drag.managed && drag.restoreCount == 0
+            && changed && !drag.resizedDuringDrag
+            && mouseDown.y >= initial.minY && mouseDown.y <= initial.minY + 68
+            && hypot(frame.minX - initial.minX, frame.minY - initial.minY) >= 12
+        if (shouldManagedRestore || shouldUnmanagedRestore),
            let display = WindowGeometry.display(for: initial, among: environment.displays),
            let usable = usableFrame(for: initial) {
-            let currentForRestore = CGRect(
-                origin: CGPoint(x: initial.minX + drag.cursor.x - mouseDown.x,
-                                y: initial.minY + drag.cursor.y - mouseDown.y),
-                size: frame.size
-            )
+            let currentForRestore: CGRect
+            if drag.managed {
+                currentForRestore = CGRect(
+                    origin: CGPoint(x: initial.minX + drag.cursor.x - mouseDown.x,
+                                    y: initial.minY + drag.cursor.y - mouseDown.y),
+                    size: frame.size
+                )
+            } else {
+                currentForRestore = frame
+            }
             if let token = window.session.beginDragRestore(initial: initial,
                                                            current: currentForRestore,
                                                            mouseDown: mouseDown,
@@ -821,9 +830,11 @@ final class WindowService {
                 let alreadyMatched = WindowGeometry.close(window.frame, to: requested, tolerance: 8)
                 let appliedFrame = alreadyMatched ? window.frame : requested
                 window.frame = appliedFrame
-                let offsetX = min(max(drag.cursor.x - appliedFrame.minX, 20), max(appliedFrame.width - 20, 20))
-                let offsetY = min(max(drag.cursor.y - appliedFrame.minY, 8), 52)
-                drag.grabOffset = CGPoint(x: offsetX, y: offsetY)
+                if drag.managed {
+                    let offsetX = min(max(drag.cursor.x - appliedFrame.minX, 20), max(appliedFrame.width - 20, 20))
+                    let offsetY = min(max(drag.cursor.y - appliedFrame.minY, 8), 52)
+                    drag.grabOffset = CGPoint(x: offsetX, y: offsetY)
+                }
                 drag.enhancedUIWasEnabled = operation.enhancedUIWasEnabled
                 operation.enhancedUIWasEnabled = false
                 if !alreadyMatched {

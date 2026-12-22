@@ -22,8 +22,8 @@ final class StartMenuPanel: NSPanel, NSWindowDelegate, NSTextFieldDelegate, NSTa
     private let panelSize = CGSize(width: 560, height: 590)
     private let searchField = NSTextField()
     private let clearSearchButton = StartClearButton()
-    private let sectionTitleLabel = NSTextField(labelWithString: "已固定")
-    private let modeButton = StartPillButton(title: "所有应用  ›")
+    private let sectionTitleLabel = NSTextField(labelWithString: L10n.t("已固定", "Pinned"))
+    private let modeButton = StartPillButton(title: L10n.t("所有应用  ›", "All apps  ›"))
 
     // Home view: Pinned grid + Recommended (independent of taskbar pins!)
     private let homeScrollView = NSScrollView()
@@ -98,6 +98,7 @@ final class StartMenuPanel: NSPanel, NSWindowDelegate, NSTextFieldDelegate, NSTa
     func present(anchorScreenRect: CGRect, on screen: NSScreen) {
         showingAllApps = false
         searchField.stringValue = ""
+        searchField.placeholderString = L10n.t("搜索应用...", "Search apps...")
         clearSearchButton.isHidden = true
 
         let margin: CGFloat = 8
@@ -106,6 +107,7 @@ final class StartMenuPanel: NSPanel, NSWindowDelegate, NSTextFieldDelegate, NSTa
         let x = min(max(anchorScreenRect.minX, minX), maxX)
         let y = min(anchorScreenRect.maxY + 10, screen.frame.maxY - panelSize.height - 36)
         setFrame(CGRect(x: round(x), y: round(y), width: panelSize.width, height: panelSize.height), display: true)
+        invalidateShadow()
 
         reloadContent()
         AppRegistry.shared.installedApps { [weak self] apps in
@@ -234,17 +236,14 @@ final class StartMenuPanel: NSPanel, NSWindowDelegate, NSTextFieldDelegate, NSTa
     private func buildUI() {
         let effect = NSVisualEffectView(frame: CGRect(origin: .zero, size: panelSize))
         effect.autoresizingMask = [.width, .height]
-        effect.material = .popover
-        effect.blendingMode = .behindWindow
-        effect.state = .active
-        effect.wantsLayer = true
-        effect.layer?.cornerRadius = 16
-        effect.layer?.masksToBounds = true
-        effect.layer?.borderWidth = 1
-        effect.layer?.borderColor = NSColor.white.withAlphaComponent(0.09).cgColor
+        RoundedPanelSurface.configure(effect, cornerRadius: 16, material: .popover)
 
         let root = NSView(frame: CGRect(origin: .zero, size: panelSize))
         root.autoresizingMask = [.width, .height]
+        root.wantsLayer = true
+        root.layer?.cornerRadius = 16
+        root.layer?.cornerCurve = .circular
+        root.layer?.masksToBounds = true
 
         // 1. Search bar
         let searchContainer = NSView()
@@ -261,7 +260,7 @@ final class StartMenuPanel: NSPanel, NSWindowDelegate, NSTextFieldDelegate, NSTa
         searchIcon.contentTintColor = .secondaryLabelColor
         searchIcon.translatesAutoresizingMaskIntoConstraints = false
 
-        searchField.placeholderString = "搜索应用..."
+        searchField.placeholderString = L10n.t("搜索应用...", "Search apps...")
         searchField.isBordered = false
         searchField.drawsBackground = false
         searchField.focusRingType = .none
@@ -367,22 +366,22 @@ final class StartMenuPanel: NSPanel, NSWindowDelegate, NSTextFieldDelegate, NSTa
             self.showUserMenu(anchor: userPill)
         }
 
-        let docsBtn = StartFooterIconButton(symbol: "doc", tooltip: "文稿") { [weak self] in
+        let docsBtn = StartFooterIconButton(symbol: "doc", tooltip: L10n.t("文稿", "Documents")) { [weak self] in
             self?.dismiss()
             NSWorkspace.shared.open(FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Documents"))
         }
-        let downloadsBtn = StartFooterIconButton(symbol: "arrow.down.circle", tooltip: "下载") { [weak self] in
+        let downloadsBtn = StartFooterIconButton(symbol: "arrow.down.circle", tooltip: L10n.t("下载", "Downloads")) { [weak self] in
             self?.dismiss()
             NSWorkspace.shared.open(FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Downloads"))
         }
-        let sysSettingsBtn = StartFooterIconButton(symbol: "gearshape", tooltip: "系统设置") { [weak self] in
+        let sysSettingsBtn = StartFooterIconButton(symbol: "gearshape", tooltip: L10n.t("系统设置", "System Settings")) { [weak self] in
             self?.launchBundle("com.apple.systempreferences")
         }
-        let taskbarSettingsBtn = StartFooterIconButton(symbol: "slider.horizontal.3", tooltip: "任务栏设置") { [weak self] in
+        let taskbarSettingsBtn = StartFooterIconButton(symbol: "slider.horizontal.3", tooltip: L10n.t("Ledge 设置", "Ledge Settings")) { [weak self] in
             self?.dismiss()
             DispatchQueue.main.async { self?.onOpenSettings?() }
         }
-        let powerBtn = StartFooterIconButton(symbol: "power", tooltip: "电源") {}
+        let powerBtn = StartFooterIconButton(symbol: "power", tooltip: L10n.t("电源", "Power")) {}
         powerButtonRef = powerBtn
         powerBtn.onClickAnchor = { [weak self, weak powerBtn] in
             guard let self, let powerBtn else { return }
@@ -404,7 +403,9 @@ final class StartMenuPanel: NSPanel, NSWindowDelegate, NSTextFieldDelegate, NSTa
         root.addSubview(tableScrollView)
         root.addSubview(footerSeparator)
         root.addSubview(footer)
+        let rim = RoundedRimOverlayView(frame: CGRect(origin: .zero, size: panelSize), cornerRadius: 16)
         effect.addSubview(root)
+        effect.addSubview(rim)
         contentView = effect
 
         NSLayoutConstraint.activate([
@@ -459,7 +460,7 @@ final class StartMenuPanel: NSPanel, NSWindowDelegate, NSTextFieldDelegate, NSTa
     private func reloadContent() {
         let query = searchField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
         if !query.isEmpty {
-            sectionTitleLabel.stringValue = "搜索结果"
+            sectionTitleLabel.stringValue = L10n.t("搜索结果", "Search Results")
             modeButton.isHidden = true
             homeScrollView.isHidden = true
             tableScrollView.isHidden = false
@@ -479,8 +480,8 @@ final class StartMenuPanel: NSPanel, NSWindowDelegate, NSTextFieldDelegate, NSTa
 
         modeButton.isHidden = false
         if showingAllApps {
-            sectionTitleLabel.stringValue = "所有应用"
-            modeButton.setTitle("‹  返回")
+            sectionTitleLabel.stringValue = L10n.t("所有应用", "All Apps")
+            modeButton.setTitle(L10n.t("‹  返回", "‹  Back"))
             homeScrollView.isHidden = true
             tableScrollView.isHidden = false
             buildGroupedAllAppsRows()
@@ -490,8 +491,8 @@ final class StartMenuPanel: NSPanel, NSWindowDelegate, NSTextFieldDelegate, NSTa
             allAppsTable.reloadData()
             allAppsTable.refreshHoverFromCurrentMouse()
         } else {
-            sectionTitleLabel.stringValue = "已固定"
-            modeButton.setTitle("所有应用  ›")
+            sectionTitleLabel.stringValue = L10n.t("已固定", "Pinned")
+            modeButton.setTitle(L10n.t("所有应用  ›", "All apps  ›"))
             tableScrollView.isHidden = true
             homeScrollView.isHidden = false
             keyboardSelectedRow = nil
@@ -511,7 +512,10 @@ final class StartMenuPanel: NSPanel, NSWindowDelegate, NSTextFieldDelegate, NSTa
 
         let startPinned = store.configuration.startPinnedApps
         if startPinned.isEmpty {
-            let hint = NSTextField(labelWithString: "暂无固定到“开始”屏幕的应用，可在“所有应用”中右键固定")
+            let hint = NSTextField(labelWithString: L10n.t(
+                "暂无固定到“开始”屏幕的应用，可在“所有应用”中点击图钉或右键固定",
+                "No apps pinned to Launcher yet. Pin apps from All Apps."
+            ))
             hint.font = .systemFont(ofSize: 12)
             hint.textColor = .secondaryLabelColor
             hint.frame = CGRect(x: 8, y: y + 18, width: width - 16, height: 20)
@@ -547,7 +551,7 @@ final class StartMenuPanel: NSPanel, NSWindowDelegate, NSTextFieldDelegate, NSTa
         }
 
         // Windows 11 "推荐的项目" (Recommended: recent apps + recent files in 2 columns)
-        let recHeader = NSTextField(labelWithString: "推荐的项目")
+        let recHeader = NSTextField(labelWithString: L10n.t("推荐的项目", "Recommended"))
         recHeader.font = .systemFont(ofSize: 13, weight: .semibold)
         recHeader.textColor = .labelColor
         recHeader.frame = CGRect(x: 8, y: y, width: width - 16, height: 20)
@@ -557,7 +561,7 @@ final class StartMenuPanel: NSPanel, NSWindowDelegate, NSTextFieldDelegate, NSTa
         var recommended: [RecommendedEntry] = []
         for bid in store.configuration.recentStartApps.prefix(2) {
             let name = AppRegistry.shared.displayName(forBundleID: bid)
-            recommended.append(.app(bundleID: bid, title: name, subtitle: "最近打开的应用", url: AppRegistry.shared.appURL(forBundleID: bid)))
+            recommended.append(.app(bundleID: bid, title: name, subtitle: L10n.t("最近打开的应用", "Recently launched"), url: AppRegistry.shared.appURL(forBundleID: bid)))
         }
         let remainingSlots = max(0, 6 - recommended.count)
         for file in recentFiles.prefix(remainingSlots) {
@@ -565,7 +569,7 @@ final class StartMenuPanel: NSPanel, NSWindowDelegate, NSTextFieldDelegate, NSTa
         }
 
         if recommended.isEmpty {
-            let empty = NSTextField(labelWithString: "打开应用或文档后，最近项目会显示在这里")
+            let empty = NSTextField(labelWithString: L10n.t("打开应用或文档后，最近项目会显示在这里", "Recent apps and files will appear here"))
             empty.font = .systemFont(ofSize: 12)
             empty.textColor = .secondaryLabelColor
             empty.frame = CGRect(x: 8, y: y + 8, width: width - 16, height: 18)
@@ -594,10 +598,11 @@ final class StartMenuPanel: NSPanel, NSWindowDelegate, NSTextFieldDelegate, NSTa
                     }
                     homeDocument.addSubview(card)
                 case let .file(file):
+                    Self.relativeFormatter.locale = L10n.dateLocale
                     let rel = Self.relativeFormatter.localizedString(for: file.modifiedAt, relativeTo: Date())
                     let card = StartRecommendedRowView(
                         title: file.name,
-                        subtitle: "\(file.folderLabel) · \(rel)",
+                        subtitle: "\(L10n.folderLabel(file.folderLabel)) · \(rel)",
                         icon: AppRegistry.shared.icon(forURL: file.url),
                         frame: frame
                     )
@@ -716,7 +721,7 @@ final class StartMenuPanel: NSPanel, NSWindowDelegate, NSTextFieldDelegate, NSTa
 
     private func showAppMenu(bundleID: String, url: URL?, fromStartPinnedGrid: Bool, anchor: NSView) {
         let menu = NSMenu()
-        menu.addItem(makeMenuItem("打开") { [weak self] in
+        menu.addItem(makeMenuItem(L10n.t("打开", "Open")) { [weak self] in
             if let url {
                 self?.store.recordStartLaunch(bundleID: bundleID)
                 self?.dismiss()
@@ -730,25 +735,25 @@ final class StartMenuPanel: NSPanel, NSWindowDelegate, NSTextFieldDelegate, NSTa
         if !bundleID.isEmpty {
             menu.addItem(.separator())
             let inStart = store.isStartPinned(bundleID)
-            menu.addItem(makeMenuItem(inStart ? "从“开始”屏幕取消固定" : "固定到“开始”屏幕") { [weak self] in
+            menu.addItem(makeMenuItem(inStart ? L10n.t("从“开始”屏幕取消固定", "Unpin from Launcher") : L10n.t("固定到“开始”屏幕", "Pin to Launcher")) { [weak self] in
                 self?.store.toggleStartPin(bundleID: bundleID)
                 self?.reloadContent()
             })
             if fromStartPinnedGrid && inStart {
-                menu.addItem(makeMenuItem("移到“开始”屏幕顶部") { [weak self] in
+                menu.addItem(makeMenuItem(L10n.t("移到“开始”屏幕顶部", "Move to Top")) { [weak self] in
                     self?.store.moveStartPinnedToTop(bundleID: bundleID)
                     self?.reloadContent()
                 })
             }
             let inTaskbar = store.isPinned(bundleID)
-            menu.addItem(makeMenuItem(inTaskbar ? "从任务栏取消固定" : "固定到任务栏") { [weak self] in
+            menu.addItem(makeMenuItem(inTaskbar ? L10n.t("从任务栏取消固定", "Unpin from Taskbar") : L10n.t("固定到任务栏", "Pin to Taskbar")) { [weak self] in
                 self?.store.togglePin(bundleID: bundleID)
             })
         }
 
         if let url {
             menu.addItem(.separator())
-            menu.addItem(makeMenuItem("在访达中显示") { [weak self] in
+            menu.addItem(makeMenuItem(L10n.t("在访达中显示", "Show in Finder")) { [weak self] in
                 self?.dismiss()
                 NSWorkspace.shared.activateFileViewerSelecting([url])
             })
@@ -758,8 +763,8 @@ final class StartMenuPanel: NSPanel, NSWindowDelegate, NSTextFieldDelegate, NSTa
 
     private func showFileMenu(_ file: RecentFileItem, anchor: NSView) {
         let menu = NSMenu()
-        menu.addItem(makeMenuItem("打开") { [weak self] in self?.openFile(file) })
-        menu.addItem(makeMenuItem("在访达中显示") { [weak self] in
+        menu.addItem(makeMenuItem(L10n.t("打开", "Open")) { [weak self] in self?.openFile(file) })
+        menu.addItem(makeMenuItem(L10n.t("在访达中显示", "Show in Finder")) { [weak self] in
             self?.dismiss()
             NSWorkspace.shared.activateFileViewerSelecting([file.url])
         })
@@ -769,15 +774,15 @@ final class StartMenuPanel: NSPanel, NSWindowDelegate, NSTextFieldDelegate, NSTa
     private func showUserMenu(anchor: NSView) {
         powerMenuPanel.dismiss()
         let menu = NSMenu()
-        menu.addItem(makeMenuItem("打开个人主目录") { [weak self] in
+        menu.addItem(makeMenuItem(L10n.t("打开个人主目录", "Open Home Folder")) { [weak self] in
             self?.dismiss()
             NSWorkspace.shared.open(FileManager.default.homeDirectoryForCurrentUser)
         })
-        menu.addItem(makeMenuItem("隐私锁屏（保持后台运行）") { [weak self] in
+        menu.addItem(makeMenuItem(L10n.t("隐私锁屏（保持后台运行）", "Privacy Lock Screen (Keep Awake)")) { [weak self] in
             self?.dismiss()
             DispatchQueue.main.async { self?.onLockScreen?() }
         })
-        menu.addItem(makeMenuItem("系统锁屏") { [weak self] in
+        menu.addItem(makeMenuItem(L10n.t("系统锁屏", "System Lock Screen")) { [weak self] in
             self?.dismiss()
             self?.runSystemAction(.lockScreen)
         })
@@ -791,24 +796,24 @@ final class StartMenuPanel: NSPanel, NSWindowDelegate, NSTextFieldDelegate, NSTa
         }
         let hotkeyText = store.configuration.lockScreen.hotkey.displayString
         let items: [StartPowerMenuEntry] = [
-            .action(symbol: "lock.shield.fill", title: "隐私锁屏", detail: hotkeyText, destructive: false) { [weak self] in
+            .action(symbol: "lock.shield.fill", title: L10n.t("隐私锁屏", "Privacy Lock Screen"), detail: hotkeyText, destructive: false) { [weak self] in
                 self?.dismiss()
                 DispatchQueue.main.async { self?.onLockScreen?() }
             },
-            .action(symbol: "lock.fill", title: "系统锁屏", detail: "休眠屏幕", destructive: false) { [weak self] in
+            .action(symbol: "lock.fill", title: L10n.t("系统锁屏", "System Lock"), detail: L10n.t("休眠屏幕", "Sleep display"), destructive: false) { [weak self] in
                 self?.dismiss()
                 self?.runSystemAction(.lockScreen)
             },
-            .action(symbol: "moon.fill", title: "睡眠", detail: nil, destructive: false) { [weak self] in
+            .action(symbol: "moon.fill", title: L10n.t("睡眠", "Sleep"), detail: nil, destructive: false) { [weak self] in
                 self?.dismiss()
                 self?.runSystemAction(.sleep)
             },
             .separator,
-            .action(symbol: "arrow.clockwise", title: "重新启动…", detail: nil, destructive: false) { [weak self] in
+            .action(symbol: "arrow.clockwise", title: L10n.t("重新启动…", "Restart…"), detail: nil, destructive: false) { [weak self] in
                 self?.dismiss()
                 self?.runSystemAction(.restart)
             },
-            .action(symbol: "power", title: "关机…", detail: nil, destructive: true) { [weak self] in
+            .action(symbol: "power", title: L10n.t("关机…", "Shut Down…"), detail: nil, destructive: true) { [weak self] in
                 self?.dismiss()
                 self?.runSystemAction(.shutDown)
             }
@@ -1431,7 +1436,7 @@ private final class StartRowPinButton: NSButton {
         image = NSImage(systemSymbolName: pinned ? "pin.fill" : "pin", accessibilityDescription: "Pin to Start")?
             .withSymbolConfiguration(.init(pointSize: 13, weight: .medium))
         contentTintColor = pinned ? .controlAccentColor : .secondaryLabelColor
-        toolTip = pinned ? "从“开始”屏幕取消固定" : "固定到“开始”屏幕"
+        toolTip = pinned ? L10n.t("从“开始”屏幕取消固定", "Unpin from Launcher") : L10n.t("固定到“开始”屏幕", "Pin to Launcher")
         updateButtonBackground()
     }
 
@@ -1497,21 +1502,17 @@ private final class StartPowerMenuPanel: NSPanel {
         collectionBehavior = [.canJoinAllSpaces, .stationary, .ignoresCycle, .fullScreenAuxiliary]
         title = "Ledge Power Menu"
 
-        effect.material = .popover
-        effect.blendingMode = .behindWindow
-        effect.state = .active
-        effect.wantsLayer = true
-        effect.layer?.cornerRadius = 12
-        effect.layer?.masksToBounds = true
-        effect.layer?.borderWidth = 1
-        effect.layer?.borderColor = NSColor.white.withAlphaComponent(0.12).cgColor
+        effect.autoresizingMask = [.width, .height]
+        RoundedPanelSurface.configure(effect, cornerRadius: 12, material: .popover)
 
         contentStack.orientation = .vertical
         contentStack.alignment = .leading
         contentStack.spacing = 2
         contentStack.edgeInsets = NSEdgeInsets(top: 6, left: 6, bottom: 6, right: 6)
         contentStack.translatesAutoresizingMaskIntoConstraints = false
+        let rim = RoundedRimOverlayView(frame: effect.bounds, cornerRadius: 12)
         effect.addSubview(contentStack)
+        effect.addSubview(rim)
         NSLayoutConstraint.activate([
             contentStack.topAnchor.constraint(equalTo: effect.topAnchor),
             contentStack.leadingAnchor.constraint(equalTo: effect.leadingAnchor),
@@ -1576,6 +1577,7 @@ private final class StartPowerMenuPanel: NSPanel {
         let rawY = anchorScreenRect.maxY + 8
         let y = min(max(rawY, screenFrame.minY + margin), max(screenFrame.minY + margin, screenFrame.maxY - totalHeight - margin))
         setFrame(CGRect(x: round(x), y: round(y), width: panelWidth, height: ceil(totalHeight)), display: true)
+        invalidateShadow()
         orderFrontRegardless()
     }
 

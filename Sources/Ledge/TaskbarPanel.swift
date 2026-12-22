@@ -452,7 +452,9 @@ final class TaskbarController {
 
         if !group.windows.isEmpty {
             for window in group.windows {
-                let suffix = window.minimized ? "（已最小化）" : (window.appHidden ? "（已隐藏）" : "")
+                let suffix = window.minimized
+                    ? L10n.t("（已最小化）", " (Minimized)")
+                    : (window.appHidden ? L10n.t("（已隐藏）", " (Hidden)") : "")
                 let title = String(window.title.prefix(48)) + suffix
                 let item = NSMenuItem(title: title, action: #selector(MenuActionTarget.invoke(_:)), keyEquivalent: "")
                 item.state = window.active ? .on : .off
@@ -465,7 +467,7 @@ final class TaskbarController {
         }
 
         if !group.bundleID.isEmpty {
-            menu.addItem(makeMenuItem(title: group.isRunning ? "新建窗口" : "打开 \(appName)") {
+            menu.addItem(makeMenuItem(title: group.isRunning ? L10n.t("新建窗口", "New Window") : L10n.t("打开 \(appName)", "Open \(appName)")) {
                 AppRegistry.shared.launch(bundleID: group.bundleID, action: group.isRunning ? .newWindow : group.launchAction)
                 self.onApplicationLaunched?(group.bundleID)
             })
@@ -473,35 +475,35 @@ final class TaskbarController {
 
         if let single = group.windows.first, group.windows.count == 1 {
             if single.canMinimize && !single.minimized {
-                menu.addItem(makeMenuItem(title: "最小化") { [weak self] in
+                menu.addItem(makeMenuItem(title: L10n.t("最小化", "Minimize")) { [weak self] in
                     self?.onPerformCommand?(.minimize, single.windowID)
                 })
             }
             if single.canResize && !single.minimized {
-                menu.addItem(makeMenuItem(title: single.restore ? "还原大小" : "最大化") { [weak self] in
+                menu.addItem(makeMenuItem(title: single.restore ? L10n.t("还原大小", "Restore Size") : L10n.t("最大化", "Maximize")) { [weak self] in
                     self?.onPerformCommand?(single.restore ? .restore : .maximize, single.windowID)
                 })
             }
         }
 
         if !group.bundleID.isEmpty {
-            menu.addItem(makeMenuItem(title: group.pinned ? "从任务栏取消固定" : "固定到任务栏") { [weak self] in
+            menu.addItem(makeMenuItem(title: group.pinned ? L10n.t("从任务栏取消固定", "Unpin from Taskbar") : L10n.t("固定到任务栏", "Pin to Taskbar")) { [weak self] in
                 self?.store.togglePin(bundleID: group.bundleID)
             })
             let inStart = store.isStartPinned(group.bundleID)
-            menu.addItem(makeMenuItem(title: inStart ? "从“开始”屏幕取消固定" : "固定到“开始”屏幕") { [weak self] in
+            menu.addItem(makeMenuItem(title: inStart ? L10n.t("从“开始”屏幕取消固定", "Unpin from Launcher") : L10n.t("固定到“开始”屏幕", "Pin to Launcher")) { [weak self] in
                 self?.store.toggleStartPin(bundleID: group.bundleID)
             })
             if group.pinned {
                 let pins = store.configuration.pinnedApps
                 if let idx = pins.firstIndex(where: { $0.bundleID.lowercased() == group.bundleID.lowercased() }) {
                     if idx > 0 {
-                        menu.addItem(makeMenuItem(title: "向左移动") { [weak self] in
+                        menu.addItem(makeMenuItem(title: L10n.t("向左移动", "Move Left")) { [weak self] in
                             self?.store.movePinnedApp(bundleID: group.bundleID, by: -1)
                         })
                     }
                     if idx < pins.count - 1 {
-                        menu.addItem(makeMenuItem(title: "向右移动") { [weak self] in
+                        menu.addItem(makeMenuItem(title: L10n.t("向右移动", "Move Right")) { [weak self] in
                             self?.store.movePinnedApp(bundleID: group.bundleID, by: 1)
                         })
                     }
@@ -512,16 +514,16 @@ final class TaskbarController {
         if group.isRunning {
             menu.addItem(.separator())
             if group.windows.count == 1, let only = group.windows.first, only.canClose {
-                menu.addItem(makeMenuItem(title: "关闭窗口") { [weak self] in
+                menu.addItem(makeMenuItem(title: L10n.t("关闭窗口", "Close Window")) { [weak self] in
                     self?.onPerformCommand?(.close, only.windowID)
                 })
             } else if group.windows.count > 1 {
-                menu.addItem(makeMenuItem(title: "关闭全部窗口 (\(group.windows.count))") { [weak self] in
+                menu.addItem(makeMenuItem(title: L10n.t("关闭全部窗口 (\(group.windows.count))", "Close All Windows (\(group.windows.count))")) { [weak self] in
                     self?.onCloseAllWindows?(group.bundleID)
                 })
             }
             if let pid = group.windows.first?.pid {
-                menu.addItem(makeMenuItem(title: "退出 \(appName)") { [weak self] in
+                menu.addItem(makeMenuItem(title: L10n.t("退出 \(appName)", "Quit \(appName)")) { [weak self] in
                     self?.onQuitApplication?(pid)
                 })
             }
@@ -532,24 +534,24 @@ final class TaskbarController {
 
     private func showSingleWindowMenu(_ window: TaskbarWindowSummary, anchor: NSView) {
         let menu = NSMenu()
-        menu.addItem(makeMenuItem(title: window.minimized ? "还原窗口" : "切换至此窗口") { [weak self] in
+        menu.addItem(makeMenuItem(title: window.minimized ? L10n.t("还原窗口", "Restore Window") : L10n.t("切换至此窗口", "Switch to Window")) { [weak self] in
             self?.flyout.hide()
             self?.onActivateWindow?(window.windowID)
         })
         if window.canMinimize && !window.minimized {
-            menu.addItem(makeMenuItem(title: "最小化") { [weak self] in
+            menu.addItem(makeMenuItem(title: L10n.t("最小化", "Minimize")) { [weak self] in
                 self?.flyout.hide()
                 self?.onPerformCommand?(.minimize, window.windowID)
             })
         }
         if window.canResize && !window.minimized {
-            menu.addItem(makeMenuItem(title: window.restore ? "还原大小" : "最大化") { [weak self] in
+            menu.addItem(makeMenuItem(title: window.restore ? L10n.t("还原大小", "Restore Size") : L10n.t("最大化", "Maximize")) { [weak self] in
                 self?.onPerformCommand?(window.restore ? .restore : .maximize, window.windowID)
             })
         }
         if window.canClose {
             menu.addItem(.separator())
-            menu.addItem(makeMenuItem(title: "关闭窗口") { [weak self] in
+            menu.addItem(makeMenuItem(title: L10n.t("关闭窗口", "Close Window")) { [weak self] in
                 self?.onPerformCommand?(.close, window.windowID)
             })
         }
@@ -561,42 +563,42 @@ final class TaskbarController {
         startMenu.dismiss()
         let config = store.configuration
         let menu = NSMenu()
-        menu.addItem(makeMenuItem(title: "显示桌面") { [weak self] in
+        menu.addItem(makeMenuItem(title: L10n.t("显示桌面", "Show Desktop")) { [weak self] in
             self?.onToggleShowDesktop?(displayID)
         })
         menu.addItem(.separator())
 
-        let autoHideItem = makeMenuItem(title: "自动隐藏任务栏") { [weak self] in
+        let autoHideItem = makeMenuItem(title: L10n.t("自动隐藏任务栏", "Auto-Hide Taskbar")) { [weak self] in
             self?.store.update { $0.autoHide.toggle() }
         }
         autoHideItem.state = config.autoHide ? .on : .off
         menu.addItem(autoHideItem)
 
-        let clockItem = makeMenuItem(title: "右侧显示时间日期") { [weak self] in
+        let clockItem = makeMenuItem(title: L10n.t("右侧显示时间日期", "Show Clock & Date")) { [weak self] in
             self?.store.update { $0.showClock.toggle() }
         }
         clockItem.state = config.showClock ? .on : .off
         menu.addItem(clockItem)
 
-        let secondsItem = makeMenuItem(title: "时间显示秒") { [weak self] in
+        let secondsItem = makeMenuItem(title: L10n.t("时间显示秒", "Show Seconds in Clock")) { [weak self] in
             self?.store.update { $0.showClockSeconds.toggle() }
         }
         secondsItem.state = config.showClockSeconds ? .on : .off
         secondsItem.isEnabled = config.showClock
         menu.addItem(secondsItem)
 
-        let controlsItem = makeMenuItem(title: "显示右上角窗口控制按钮") { [weak self] in
+        let controlsItem = makeMenuItem(title: L10n.t("显示右上角窗口控制按钮", "Show Top-Right Window Controls")) { [weak self] in
             self?.store.update { $0.showWindowControls.toggle() }
         }
         controlsItem.state = config.showWindowControls ? .on : .off
         menu.addItem(controlsItem)
 
         menu.addItem(.separator())
-        menu.addItem(makeMenuItem(title: "任务栏设置...") { [weak self] in
+        menu.addItem(makeMenuItem(title: L10n.t("Ledge 设置...", "Ledge Settings...")) { [weak self] in
             self?.openSettings()
         })
         menu.addItem(.separator())
-        menu.addItem(makeMenuItem(title: "退出 Ledge") { [weak self] in
+        menu.addItem(makeMenuItem(title: L10n.t("退出 Ledge", "Quit Ledge")) { [weak self] in
             self?.onQuitApp?()
         })
         popUpAbove(menu, anchor: anchor, x: point.x)
@@ -1115,10 +1117,10 @@ private final class LauncherTileView: NSView {
         super.init(frame: frameRect)
         translatesAutoresizingMaskIntoConstraints = false
         wantsLayer = true
-        toolTip = "应用启动器"
+        toolTip = L10n.t("应用启动器", "App Launcher")
         setAccessibilityElement(true)
         setAccessibilityRole(.button)
-        setAccessibilityLabel("应用启动器")
+        setAccessibilityLabel(L10n.t("应用启动器", "App Launcher"))
 
         cardSurface.wantsLayer = true
         cardSurface.layer?.cornerRadius = 7
@@ -1756,7 +1758,7 @@ private final class ShowDesktopSliverView: NSView {
         super.init(frame: frameRect)
         translatesAutoresizingMaskIntoConstraints = false
         wantsLayer = true
-        toolTip = "显示桌面"
+        toolTip = L10n.t("显示桌面", "Show Desktop")
         hairline.wantsLayer = true
         hairline.layer?.cornerRadius = 0.5
         hairline.translatesAutoresizingMaskIntoConstraints = false

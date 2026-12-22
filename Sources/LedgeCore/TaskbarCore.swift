@@ -11,6 +11,12 @@ public enum TaskbarMiddleClickAction: String, Codable, CaseIterable, Equatable {
     case newWindow
 }
 
+public enum AppLanguage: String, Codable, CaseIterable, Equatable {
+    case system
+    case english
+    case chineseSimplified
+}
+
 public enum DockOrientation: String, Codable, CaseIterable, Equatable {
     case bottom
     case left
@@ -109,6 +115,7 @@ public struct TaskbarConfiguration: Codable, Equatable {
     public var blacklistedBundleIDs: [String]
     public var lockScreen: LockScreenConfiguration
     public var hasCompletedOnboarding: Bool
+    public var language: AppLanguage
 
     public var clampedBarHeight: CGFloat {
         min(max(round(barHeight), Self.minBarHeight), Self.maxBarHeight)
@@ -133,7 +140,8 @@ public struct TaskbarConfiguration: Codable, Equatable {
         recentStartApps: [String] = [],
         blacklistedBundleIDs: [String] = defaultBlacklist,
         lockScreen: LockScreenConfiguration = LockScreenConfiguration(),
-        hasCompletedOnboarding: Bool = false
+        hasCompletedOnboarding: Bool = false,
+        language: AppLanguage = .system
     ) {
         self.enabled = enabled
         self.showWindowControls = showWindowControls
@@ -154,13 +162,14 @@ public struct TaskbarConfiguration: Codable, Equatable {
         self.blacklistedBundleIDs = blacklistedBundleIDs
         self.lockScreen = lockScreen
         self.hasCompletedOnboarding = hasCompletedOnboarding
+        self.language = language
     }
 
     private enum CodingKeys: String, CodingKey {
         case enabled, showWindowControls, barHeight, autoHide
         case showStartButton, showAppBadges, showClock, showClockSeconds, showDesktopCorner
         case showHiddenWindows, showWindowsFromAllScreens, constrainVisibleFrameWindows, middleClickAction
-        case pinnedApps, startPinnedApps, recentStartApps, blacklistedBundleIDs, lockScreen, hasCompletedOnboarding
+        case pinnedApps, startPinnedApps, recentStartApps, blacklistedBundleIDs, lockScreen, hasCompletedOnboarding, language
     }
 
     public init(from decoder: Decoder) throws {
@@ -186,6 +195,7 @@ public struct TaskbarConfiguration: Codable, Equatable {
         // Existing saved configs without this key come from prior versions, so treat them as already onboarded;
         // brand-new installs set hasCompletedOnboarding = false explicitly in buildInitialConfiguration().
         hasCompletedOnboarding = try container.decodeIfPresent(Bool.self, forKey: .hasCompletedOnboarding) ?? true
+        language = try container.decodeIfPresent(AppLanguage.self, forKey: .language) ?? .system
     }
 }
 

@@ -31,6 +31,7 @@ Maximized and snapped windows always fit cleanly above the taskbar, remember the
 
 ### Windows-Style Bottom Taskbar
 - **Left-aligned, app-grouped icon bar** where pinned apps stay in fixed slots and running unpinned apps appear in stable order.
+- **Fitts's Law edge & corner hit targets**: every taskbar icon spans the full bar height down to the bottom screen pixel with seamless inter-icon hit areas; the bottom-left corner opens the launcher and the bottom-right corner toggles Show Desktop.
 - **Smooth continuous drag-to-reorder** for pinned icons with real-time sliding neighbor animations.
 - **Clear running-state indicators & Dock badges**: wide accent pill for the active app, bright indicator for open background apps, subtle pill for minimized apps, stacked multi-window plates, and live unread badge counts synced from the Dock.
 - **Hover window previews & right-click jump lists**: hover any running app to switch, minimize, maximize/restore, or close individual windows; right-click for window lists, pin/unpin, close all windows, or quit.
@@ -48,10 +49,13 @@ Maximized and snapped windows always fit cleanly above the taskbar, remember the
 - **Full-visible window avoidance & native tiling toggle**: automatically keeps desktop-filling windows clear of the bottom taskbar (while hiding the bar for true full-screen Spaces), plus an option to disable macOS native edge-drag tiling from Settings.
 
 ### Windows-Style Privacy Lock Screen (Keep-Awake)
-- **Full-screen multi-monitor lock screen** (`⇧⌘L` customizable global hotkey, menu bar, or launcher power menu) with a Windows-style large clock, date, blurred desktop wallpaper or minimal dark backdrop, and an optional custom status message pill.
+- **Clean, richly customizable multi-monitor lock screen** (`⇧⌘L` customizable global hotkey, menu bar, or launcher power menu): choose between **system wallpaper**, **custom image**, **minimal dark gradient** (5 curated themes or custom base & glow colors), or **solid color**; adjust **blur & dim sliders**, **clock layout** (top center / center / bottom-left), **font style & size**, independent **date & seconds toggles**, and an optional toggleable status pill (off by default).
 - **Zero-leakage in-window Windows-style sign-in**: stays strictly above the Dock, Menu Bar, taskbar, window controls, and all applications throughout both locking and authentication, with an inline sign-in view supporting **Touch ID / Apple Watch** (`LocalAuthenticationEmbeddedUI`) and **macOS login password** (`OpenDirectory`) directly inside the lock screen.
 - **Keeps displays & background tasks awake** via `IOPMAssertion` (`PreventUserIdleDisplaySleep`) so agents, builds, and downloads continue uninterrupted while you step away.
 - **Input & shortcut protection**: blocks accidental keyboard/mouse input while locked and blocks app-switching, Spotlight, and Mission Control shortcuts during sign-in, while always preserving macOS emergency escapes (`⌘⌥Esc`, `⌃⌘Q`).
+
+### Bilingual UI (i18n)
+- Automatically follows macOS system language (**English** and **Simplified Chinese**), with a live **Language** switcher in **Settings → Appearance**.
 
 ### First-Run Onboarding & Native Dock Helper
 - **Guided initial setup**: on first launch (or anytime from the menu bar / Settings), Ledge walks you through Accessibility permission, optional Full Disk Access, and disabling native edge tiling.

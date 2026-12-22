@@ -315,49 +315,77 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     private func configureStatusItem() {
         statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
-        statusItem?.button?.image = NSImage(systemSymbolName: "macwindow", accessibilityDescription: "Ledge")
+        statusItem?.button?.image = Self.makeMenuBarIcon()
         statusItem?.button?.toolTip = "Ledge"
         configureStatusMenu()
     }
 
+    /// Minimalist monochrome template status-bar icon matching Ledge's window + bottom-ledge silhouette.
+    private static func makeMenuBarIcon() -> NSImage {
+        let size = NSSize(width: 18, height: 18)
+        let image = NSImage(size: size, flipped: false) { _ in
+            NSColor.black.setStroke()
+            NSColor.black.setFill()
+
+            let frameRect = CGRect(x: 2.0, y: 3.0, width: 14.0, height: 12.0)
+            let framePath = NSBezierPath(roundedRect: frameRect, xRadius: 3.0, yRadius: 3.0)
+            framePath.lineWidth = 1.4
+            framePath.stroke()
+
+            let ledgeRect = CGRect(x: 3.6, y: 4.5, width: 10.8, height: 2.4)
+            NSBezierPath(roundedRect: ledgeRect, xRadius: 1.0, yRadius: 1.0).fill()
+
+            let dotRect = CGRect(x: 11.4, y: 11.3, width: 2.2, height: 1.4)
+            NSBezierPath(roundedRect: dotRect, xRadius: 0.7, yRadius: 0.7).fill()
+            return true
+        }
+        image.isTemplate = true
+        image.accessibilityDescription = "Ledge"
+        return image
+    }
+
     private func configureStatusMenu() {
         let menu = NSMenu()
-        let permission = NSMenuItem(title: trusted ? "辅助功能已开启" : "需要辅助功能权限", action: nil, keyEquivalent: "")
+        let permission = NSMenuItem(
+            title: trusted ? L10n.t("辅助功能已开启", "Accessibility Enabled") : L10n.t("需要辅助功能权限", "Accessibility Required"),
+            action: nil,
+            keyEquivalent: ""
+        )
         permission.isEnabled = false
         menu.addItem(permission)
         if !trusted {
-            let item = NSMenuItem(title: "打开辅助功能设置", action: #selector(openAccessibility), keyEquivalent: "")
+            let item = NSMenuItem(title: L10n.t("打开辅助功能设置", "Open Accessibility Settings"), action: #selector(openAccessibility), keyEquivalent: "")
             item.target = self
             menu.addItem(item)
         }
         menu.addItem(.separator())
-        let toggleTaskbar = NSMenuItem(title: "启用内置任务栏", action: #selector(toggleTaskbarEnabled), keyEquivalent: "")
+        let toggleTaskbar = NSMenuItem(title: L10n.t("启用内置任务栏", "Enable Built-in Taskbar"), action: #selector(toggleTaskbarEnabled), keyEquivalent: "")
         toggleTaskbar.target = self
         toggleTaskbar.state = taskbarStore.configuration.enabled ? .on : .off
         menu.addItem(toggleTaskbar)
-        let toggleControls = NSMenuItem(title: "显示右上角窗口控制按钮", action: #selector(toggleWindowControls), keyEquivalent: "")
+        let toggleControls = NSMenuItem(title: L10n.t("显示右上角窗口控制按钮", "Show Top-Right Window Controls"), action: #selector(toggleWindowControls), keyEquivalent: "")
         toggleControls.target = self
         toggleControls.state = taskbarStore.configuration.showWindowControls ? .on : .off
         menu.addItem(toggleControls)
-        let settingsItem = NSMenuItem(title: "任务栏设置...", action: #selector(openTaskbarSettings), keyEquivalent: ",")
+        let settingsItem = NSMenuItem(title: L10n.t("Ledge 设置...", "Ledge Settings..."), action: #selector(openTaskbarSettings), keyEquivalent: ",")
         settingsItem.target = self
         menu.addItem(settingsItem)
         let lockHotkey = taskbarStore.configuration.lockScreen.hotkey.displayString
-        let lockItem = NSMenuItem(title: "隐私锁屏（\(lockHotkey)）", action: #selector(triggerLockScreen), keyEquivalent: "")
+        let lockItem = NSMenuItem(title: L10n.t("隐私锁屏（\(lockHotkey)）", "Privacy Lock Screen (\(lockHotkey))"), action: #selector(triggerLockScreen), keyEquivalent: "")
         lockItem.target = self
         lockItem.isEnabled = trusted
         menu.addItem(lockItem)
-        let permItem = NSMenuItem(title: "申请系统权限 / 打开完全磁盘访问...", action: #selector(requestAllPermissions), keyEquivalent: "")
+        let permItem = NSMenuItem(title: L10n.t("申请系统权限 / 打开完全磁盘访问...", "Request Permissions / Full Disk Access..."), action: #selector(requestAllPermissions), keyEquivalent: "")
         permItem.target = self
         menu.addItem(permItem)
-        let onboardingItem = NSMenuItem(title: "初次使用引导 / 调整系统程序坞...", action: #selector(openOnboarding), keyEquivalent: "")
+        let onboardingItem = NSMenuItem(title: L10n.t("初次使用引导 / 调整系统程序坞...", "Setup Guide / Adjust Native Dock..."), action: #selector(openOnboarding), keyEquivalent: "")
         onboardingItem.target = self
         menu.addItem(onboardingItem)
-        let desktopItem = NSMenuItem(title: "显示桌面", action: #selector(toggleDesktop), keyEquivalent: "")
+        let desktopItem = NSMenuItem(title: L10n.t("显示桌面", "Show Desktop"), action: #selector(toggleDesktop), keyEquivalent: "")
         desktopItem.target = self
         menu.addItem(desktopItem)
         menu.addItem(.separator())
-        let quit = NSMenuItem(title: "退出 Ledge", action: #selector(quit), keyEquivalent: "q")
+        let quit = NSMenuItem(title: L10n.t("退出 Ledge", "Quit Ledge"), action: #selector(quit), keyEquivalent: "q")
         quit.target = self
         menu.addItem(quit)
         statusItem?.menu = menu

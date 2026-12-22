@@ -6,9 +6,9 @@ import LedgeCore
 final class WindowControlsPanel: NSPanel {
     let targetID: UInt64
     var onCommand: ((WindowCommand) -> Void)?
-    private let minimizeButton = ControlButton(symbol: "minus", label: "最小化")
-    private let zoomButton = ControlButton(symbol: "square", label: "最大化")
-    private let closeButton = ControlButton(symbol: "xmark", label: "关闭", destructive: true)
+    private let minimizeButton = ControlButton(symbol: "minus", label: L10n.t("最小化", "Minimize"))
+    private let zoomButton = ControlButton(symbol: "square", label: L10n.t("最大化", "Maximize"))
+    private let closeButton = ControlButton(symbol: "xmark", label: L10n.t("关闭", "Close"), destructive: true)
     private var appName = ""
     private var restoreMode = false
     private var busy = false
@@ -63,13 +63,14 @@ final class WindowControlsPanel: NSPanel {
     func update(_ target: ControlSnapshot, origin: CGPoint) {
         if appName != target.appName {
             appName = target.appName
-            minimizeButton.toolTip = "最小化 \(appName)"
-            closeButton.toolTip = "关闭 \(appName)"
-            setAccessibilityTitle("\(appName) 窗口控制")
+            minimizeButton.toolTip = L10n.t("最小化 \(appName)", "Minimize \(appName)")
+            closeButton.toolTip = L10n.t("关闭 \(appName)", "Close \(appName)")
+            setAccessibilityTitle(L10n.t("\(appName) 窗口控制", "\(appName) Window Controls"))
         }
-        if restoreMode != target.restore || zoomButton.toolTip != "\(target.restore ? "还原" : "最大化") \(appName)" {
+        let expectedZoomLabel = target.restore ? L10n.t("还原", "Restore") : L10n.t("最大化", "Maximize")
+        if restoreMode != target.restore || zoomButton.toolTip != "\(expectedZoomLabel) \(appName)" {
             restoreMode = target.restore
-            let label = restoreMode ? "还原" : "最大化"
+            let label = restoreMode ? L10n.t("还原", "Restore") : L10n.t("最大化", "Maximize")
             zoomButton.setSymbol(restoreMode ? "arrow.down.right.and.arrow.up.left" : "square", label: label)
             zoomButton.toolTip = "\(label) \(appName)"
         }
@@ -167,28 +168,22 @@ final class WindowControlsPanel: NSPanel {
     private func makeGlassSurface(host: NSView) -> NSView {
         #if compiler(>=6.2)
         if #available(macOS 26.0, *) {
+            // NSGlassEffectView renders its own native Liquid Glass shadow & rim;
+            // disabling the borderless NSPanel shadow avoids double-shadow corner artifacts.
+            hasShadow = false
             let glass = NSGlassEffectView(frame: host.frame)
             glass.autoresizingMask = [.width, .height]
             glass.style = .regular
             glass.cornerRadius = 20
-            glass.tintColor = NSColor.controlAccentColor.withAlphaComponent(0.10)
             glass.contentView = host
-            let container = NSGlassEffectContainerView(frame: host.frame)
-            container.autoresizingMask = [.width, .height]
-            container.spacing = 6
-            container.contentView = glass
-            return container
+            return glass
         }
         #endif
         let effect = NSVisualEffectView(frame: host.frame)
         effect.autoresizingMask = [.width, .height]
-        effect.material = .hudWindow
-        effect.blendingMode = .behindWindow
-        effect.state = .active
-        effect.wantsLayer = true
-        effect.layer?.cornerRadius = 20
-        effect.layer?.masksToBounds = true
+        RoundedPanelSurface.configure(effect, cornerRadius: 20, material: .hudWindow)
         effect.addSubview(host)
+        effect.addSubview(RoundedRimOverlayView(frame: host.bounds, cornerRadius: 20))
         return effect
     }
 }
@@ -220,24 +215,21 @@ private final class TrackingSurface: NSView {
 private final class ControlButton: NSButton {
     private let destructive: Bool
     private var hoverArea: NSTrackingArea?
+    private var hovered = false
 
     init(symbol: String, label: String, destructive: Bool = false) {
         self.destructive = destructive
         super.init(frame: .zero)
         title = ""
         setButtonType(.momentaryPushIn)
-        isBordered = true
-        bezelStyle = .rounded
-        #if compiler(>=6.2)
-        if #available(macOS 26.0, *) { bezelStyle = .glass }
-        #endif
+        isBordered = false
         imagePosition = .imageOnly
         imageScaling = .scaleProportionallyDown
         focusRingType = .none
         contentTintColor = .labelColor
         translatesAutoresizingMaskIntoConstraints = false
         wantsLayer = true
-        layer?.cornerRadius = 8
+        layer?.cornerRadius = 14
         layer?.masksToBounds = true
         setSymbol(symbol, label: label)
     }
@@ -254,20 +246,33 @@ private final class ControlButton: NSButton {
     }
 
     override func mouseEntered(with event: NSEvent) {
-        if destructive {
-            contentTintColor = .white
-            layer?.backgroundColor = NSColor.systemRed.withAlphaComponent(0.82).cgColor
-        }
+        hovered = true
+        updateHoverStyle()
     }
 
     override func mouseExited(with event: NSEvent) {
-        contentTintColor = .labelColor
-        layer?.backgroundColor = NSColor.clear.cgColor
+        hovered = false
+        updateHoverStyle()
+    }
+
+    private func updateHoverStyle() {
+        guard hovered else {
+            contentTintColor = .labelColor
+            layer?.backgroundColor = NSColor.clear.cgColor
+            return
+        }
+        if destructive {
+            contentTintColor = .white
+            layer?.backgroundColor = NSColor.systemRed.withAlphaComponent(0.86).cgColor
+        } else {
+            contentTintColor = .labelColor
+            layer?.backgroundColor = NSColor.labelColor.withAlphaComponent(0.12).cgColor
+        }
     }
 
     func setSymbol(_ name: String, label: String) {
         image = NSImage(systemSymbolName: name, accessibilityDescription: label)?
-            .withSymbolConfiguration(NSImage.SymbolConfiguration(pointSize: 12, weight: .regular))
+            .withSymbolConfiguration(NSImage.SymbolConfiguration(pointSize: 11.5, weight: .medium))
         setAccessibilityLabel(label)
     }
 }

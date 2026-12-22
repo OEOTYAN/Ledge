@@ -82,15 +82,51 @@ final class LockScreenCoreTests: XCTestCase {
 
     func testLockConfigurationRoundTripsWithTaskbarConfiguration() throws {
         var config = TaskbarConfiguration()
+        config.language = .english
         config.lockScreen.customMessage = "Working in background"
-        config.lockScreen.backgroundStyle = .minimalDark
+        config.lockScreen.showStatusMessage = true
+        config.lockScreen.backgroundStyle = .customImage
+        config.lockScreen.customImagePath = "/tmp/wallpaper.png"
+        config.lockScreen.colorTheme = .twilightPurple
+        config.lockScreen.customPrimaryHex = "#1A2B3C"
+        config.lockScreen.customAccentHex = "#FF8800"
+        config.lockScreen.blurIntensity = 0.65
+        config.lockScreen.dimIntensity = 0.45
+        config.lockScreen.clockPosition = .bottomLeft
+        config.lockScreen.clockSize = .large
+        config.lockScreen.clockFontStyle = .thin
+        config.lockScreen.showDate = false
+        config.lockScreen.showSeconds = true
         config.lockScreen.requireAuthentication = false
         config.constrainVisibleFrameWindows = false
         let data = try JSONEncoder().encode(config)
         let decoded = try JSONDecoder().decode(TaskbarConfiguration.self, from: data)
+        XCTAssertEqual(decoded.language, .english)
         XCTAssertEqual(decoded.lockScreen.customMessage, "Working in background")
-        XCTAssertEqual(decoded.lockScreen.backgroundStyle, .minimalDark)
+        XCTAssertTrue(decoded.lockScreen.showStatusMessage)
+        XCTAssertEqual(decoded.lockScreen.backgroundStyle, .customImage)
+        XCTAssertEqual(decoded.lockScreen.customImagePath, "/tmp/wallpaper.png")
+        XCTAssertEqual(decoded.lockScreen.colorTheme, .twilightPurple)
+        XCTAssertEqual(decoded.lockScreen.customPrimaryHex, "#1A2B3C")
+        XCTAssertEqual(decoded.lockScreen.customAccentHex, "#FF8800")
+        XCTAssertEqual(decoded.lockScreen.blurIntensity, 0.65, accuracy: 0.001)
+        XCTAssertEqual(decoded.lockScreen.dimIntensity, 0.45, accuracy: 0.001)
+        XCTAssertEqual(decoded.lockScreen.clockPosition, .bottomLeft)
+        XCTAssertEqual(decoded.lockScreen.clockSize, .large)
+        XCTAssertEqual(decoded.lockScreen.clockFontStyle, .thin)
+        XCTAssertFalse(decoded.lockScreen.showDate)
+        XCTAssertTrue(decoded.lockScreen.showSeconds)
         XCTAssertFalse(decoded.lockScreen.requireAuthentication)
         XCTAssertFalse(decoded.constrainVisibleFrameWindows)
+    }
+
+    func testHexColorParsingAndClamping() {
+        let parsed = LockScreenRGBColor(hex: "#389CFF")
+        XCTAssertNotNil(parsed)
+        XCTAssertEqual(parsed?.hexString, "#389CFF")
+        XCTAssertNil(LockScreenRGBColor(hex: "invalid"))
+        let clamped = LockScreenConfiguration(blurIntensity: 2.5, dimIntensity: -0.3)
+        XCTAssertEqual(clamped.clampedBlurIntensity, 1.0)
+        XCTAssertEqual(clamped.clampedDimIntensity, 0.0)
     }
 }

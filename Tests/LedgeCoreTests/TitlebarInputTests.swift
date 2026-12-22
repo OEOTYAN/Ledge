@@ -111,4 +111,5 @@ final class TitlebarInputTests: XCTestCase {
         XCTAssertEqual(gesture.move(to: CGPoint(x: 400, y: 45)), .continueDrag)
         XCTAssertFalse(gesture.shouldForwardClick)
     }
+
 }

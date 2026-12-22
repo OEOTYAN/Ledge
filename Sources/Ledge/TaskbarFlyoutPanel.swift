@@ -25,15 +25,9 @@ final class TaskbarTooltipPanel: NSPanel {
         collectionBehavior = [.canJoinAllSpaces, .stationary, .ignoresCycle, .fullScreenAuxiliary]
         title = "Ledge Taskbar Tooltip"
 
-        effectView.material = .popover
-        effectView.blendingMode = .behindWindow
-        effectView.state = .active
-        effectView.wantsLayer = true
-        effectView.layer?.cornerRadius = 7
-        effectView.layer?.masksToBounds = true
-        effectView.layer?.borderWidth = 0
         effectView.frame = CGRect(x: 0, y: 0, width: 88, height: 26)
         effectView.autoresizingMask = [.width, .height]
+        RoundedPanelSurface.configure(effectView, cornerRadius: 8, material: .popover)
 
         label.font = .systemFont(ofSize: 12, weight: .medium)
         label.textColor = .labelColor
@@ -42,6 +36,7 @@ final class TaskbarTooltipPanel: NSPanel {
         label.lineBreakMode = .byTruncatingTail
         label.frame = CGRect(x: 10, y: 5, width: 68, height: 16)
         effectView.addSubview(label)
+        effectView.addSubview(RoundedRimOverlayView(frame: effectView.bounds, cornerRadius: 8))
         contentView = effectView
     }
 
@@ -65,6 +60,7 @@ final class TaskbarTooltipPanel: NSPanel {
         let targetFrame = CGRect(x: round(x), y: round(y), width: round(width), height: height)
         if frame != targetFrame { setFrame(targetFrame, display: true) }
         effectView.frame = CGRect(origin: .zero, size: targetFrame.size)
+        invalidateShadow()
         let clampedLabelWidth = min(labelWidth, targetFrame.width - 12)
         label.frame = CGRect(
             x: floor((targetFrame.width - clampedLabelWidth) / 2),
@@ -111,16 +107,9 @@ final class TaskbarFlyoutPanel: NSPanel {
         collectionBehavior = [.canJoinAllSpaces, .stationary, .ignoresCycle, .fullScreenAuxiliary]
         title = "Ledge Taskbar Preview"
 
-        effectView.material = .popover
-        effectView.blendingMode = .behindWindow
-        effectView.state = .active
-        effectView.wantsLayer = true
-        effectView.layer?.cornerRadius = 12
-        effectView.layer?.masksToBounds = true
-        effectView.layer?.borderWidth = 1
-        effectView.layer?.borderColor = NSColor.white.withAlphaComponent(0.09).cgColor
         effectView.autoresizingMask = [.width, .height]
         effectView.frame = CGRect(x: 0, y: 0, width: 248, height: 112)
+        RoundedPanelSurface.configure(effectView, cornerRadius: 12, material: .popover)
 
         hostView.autoresizingMask = [.width, .height]
         hostView.frame = effectView.bounds
@@ -136,6 +125,7 @@ final class TaskbarFlyoutPanel: NSPanel {
 
         hostView.addSubview(scrollView)
         effectView.addSubview(hostView)
+        effectView.addSubview(RoundedRimOverlayView(frame: effectView.bounds, cornerRadius: 12))
         contentView = effectView
     }
 
@@ -166,6 +156,7 @@ final class TaskbarFlyoutPanel: NSPanel {
         let y = max(barTopY, anchorScreenRect.maxY) + 8
         let targetFrame = CGRect(x: round(x), y: round(y), width: round(panelWidth), height: round(panelHeight))
         if frame != targetFrame { setFrame(targetFrame, display: true) }
+        invalidateShadow()
 
         if needsRebuild {
             renderedGroup = group
@@ -312,8 +303,8 @@ private final class FlyoutWindowCard: NSView {
     private var trackingArea: NSTrackingArea?
     private var hovered = false
     private var pressed = false
-    private let closeButton = FlyoutMiniButton(symbol: "xmark", tooltip: "关闭窗口", destructive: true)
-    private let minimizeButton = FlyoutMiniButton(symbol: "minus", tooltip: "最小化")
+    private let closeButton = FlyoutMiniButton(symbol: "xmark", tooltip: L10n.t("关闭窗口", "Close Window"), destructive: true)
+    private let minimizeButton = FlyoutMiniButton(symbol: "minus", tooltip: L10n.t("最小化", "Minimize"))
     private let zoomButton: FlyoutMiniButton
     private let actionBar = NSStackView()
 
@@ -321,7 +312,7 @@ private final class FlyoutWindowCard: NSView {
         self.summary = window
         self.zoomButton = FlyoutMiniButton(
             symbol: window.restore ? "arrow.down.right.and.arrow.up.left" : "square",
-            tooltip: window.restore ? "还原大小" : "最大化"
+            tooltip: window.restore ? L10n.t("还原大小", "Restore") : L10n.t("最大化", "Maximize")
         )
         super.init(frame: frame)
         wantsLayer = true
@@ -459,19 +450,19 @@ private final class FlyoutWindowCard: NSView {
         let text: String
         let accent: NSColor
         if summary.active {
-            text = "当前窗口"
+            text = L10n.t("当前窗口", "Active")
             accent = .controlAccentColor
         } else if summary.minimized {
-            text = "已最小化"
+            text = L10n.t("已最小化", "Minimized")
             accent = .secondaryLabelColor
         } else if summary.appHidden {
-            text = "已隐藏"
+            text = L10n.t("已隐藏", "Hidden")
             accent = .secondaryLabelColor
         } else if summary.restore {
-            text = "最大化"
+            text = L10n.t("最大化", "Maximized")
             accent = .secondaryLabelColor
         } else {
-            text = "打开中"
+            text = L10n.t("打开中", "Open")
             accent = .secondaryLabelColor
         }
         let label = NSTextField(labelWithString: text)

@@ -180,7 +180,7 @@ final class LockScreenController {
             return
         }
         guard !password.isEmpty else {
-            primaryWindow?.showPasswordError("请输入系统登录密码")
+            primaryWindow?.showPasswordError(L10n.t("请输入系统登录密码", "Enter your macOS login password"))
             return
         }
 
@@ -197,7 +197,7 @@ final class LockScreenController {
                     self.stateMachine.authenticationSucceeded()
                     self.finishUnlock()
                 case .invalid:
-                    self.primaryWindow?.showPasswordError("密码不正确，请重试")
+                    self.primaryWindow?.showPasswordError(L10n.t("密码不正确，请重试", "Incorrect password. Please try again."))
                     self.focusPrimarySignIn()
                 case .unavailable:
                     self.runFallbackSystemAuthentication()
@@ -231,7 +231,7 @@ final class LockScreenController {
         // Evaluate on the next RunLoop tick so LAAuthenticationView is attached & laid out in the window server first.
         DispatchQueue.main.async { [weak self] in
             guard let self, self.bioAuthContext === context, self.stateMachine.phase == .authenticating else { return }
-            context.evaluatePolicy(policy, localizedReason: "解锁 Ledge 锁屏") { [weak self] success, _ in
+            context.evaluatePolicy(policy, localizedReason: L10n.t("解锁 Ledge 锁屏", "Unlock Ledge Lock Screen")) { [weak self] success, _ in
                 DispatchQueue.main.async {
                     guard let self else { return }
                     guard self.bioAuthContext === context else { return }
@@ -268,7 +268,7 @@ final class LockScreenController {
             return
         }
         fallbackAuthContext = context
-        context.evaluatePolicy(.deviceOwnerAuthentication, localizedReason: "解锁 Ledge 锁屏") { [weak self] success, _ in
+        context.evaluatePolicy(.deviceOwnerAuthentication, localizedReason: L10n.t("解锁 Ledge 锁屏", "Unlock Ledge Lock Screen")) { [weak self] success, _ in
             DispatchQueue.main.async {
                 guard let self, self.fallbackAuthContext === context else { return }
                 self.fallbackAuthContext = nil
@@ -360,7 +360,7 @@ final class LockScreenController {
                 screen: screen,
                 isPrimary: isPrimary,
                 lockConfig: config.lockScreen,
-                showSeconds: config.showClockSeconds,
+                showSeconds: config.lockScreen.showSeconds,
                 avatarImage: isPrimary ? avatarImage : nil
             )
             win.onUnlockRequested = { [weak self] in self?.requestUnlock() }
@@ -636,8 +636,6 @@ private final class LockScreenWindow: NSPanel, NSTextFieldDelegate {
     private let curtainContainer = NSView()
     private let timeLabel = NSTextField(labelWithString: "")
     private let dateLabel = NSTextField(labelWithString: "")
-    private let unlockButton = LockUnlockPillView()
-    private let hintLabel = NSTextField(labelWithString: "")
 
     // Sign-In layer (Windows 11 Inline Auth Screen)
     private let authDimView = NSView()
@@ -660,12 +658,12 @@ private final class LockScreenWindow: NSPanel, NSTextFieldDelegate {
         f.dateFormat = "HH:mm:ss"
         return f
     }()
-    private static let dateFormatter: DateFormatter = {
+    private static func formatLocalizedDate(_ date: Date) -> String {
         let f = DateFormatter()
-        f.locale = Locale(identifier: "zh_CN")
-        f.dateFormat = "M月d日 EEEE"
-        return f
-    }()
+        f.locale = L10n.dateLocale
+        f.dateFormat = L10n.isChinese ? "M月d日 EEEE" : "EEEE, MMMM d"
+        return f.string(from: date)
+    }
 
     init(
         screen: NSScreen,
@@ -710,7 +708,7 @@ private final class LockScreenWindow: NSPanel, NSTextFieldDelegate {
 
     func updateClock(_ date: Date) {
         timeLabel.stringValue = (showSeconds ? Self.timeHMSFormatter : Self.timeHMFormatter).string(from: date)
-        dateLabel.stringValue = Self.dateFormatter.string(from: date)
+        dateLabel.stringValue = Self.formatLocalizedDate(date)
     }
 
     func setSignInMode(_ active: Bool, animated: Bool) {
@@ -794,7 +792,7 @@ private final class LockScreenWindow: NSPanel, NSTextFieldDelegate {
             view.removeFromSuperview()
         }
 
-        let bioName = biometryType == .faceID ? "面容 ID" : "触控 ID"
+        let bioName = biometryType == .faceID ? L10n.t("面容 ID", "Face ID") : L10n.t("触控 ID", "Touch ID")
 
         if let context {
             let authView = LAAuthenticationView(context: context, controlSize: .regular)
@@ -803,7 +801,7 @@ private final class LockScreenWindow: NSPanel, NSTextFieldDelegate {
                 authView.widthAnchor.constraint(equalToConstant: 36),
                 authView.heightAnchor.constraint(equalToConstant: 36)
             ])
-            let label = NSTextField(labelWithString: "轻触\(bioName)或输入密码解锁")
+            let label = NSTextField(labelWithString: L10n.t("轻触\(bioName)或输入密码解锁", "Use \(bioName) or enter password"))
             label.font = .systemFont(ofSize: 13, weight: .medium)
             label.textColor = NSColor.white.withAlphaComponent(0.86)
             biometricHost.addArrangedSubview(authView)
@@ -819,7 +817,7 @@ private final class LockScreenWindow: NSPanel, NSTextFieldDelegate {
             retryBtn.layer?.borderColor = NSColor.white.withAlphaComponent(0.22).cgColor
             retryBtn.contentTintColor = .white
             retryBtn.attributedTitle = NSAttributedString(
-                string: " 重试\(bioName)",
+                string: L10n.t(" 重试\(bioName)", " Retry \(bioName)"),
                 attributes: [
                     .foregroundColor: NSColor.white,
                     .font: NSFont.systemFont(ofSize: 12.5, weight: .medium)
@@ -890,10 +888,13 @@ private final class LockScreenWindow: NSPanel, NSTextFieldDelegate {
         root.appearance = NSAppearance(named: .darkAqua)
 
         // 1. Backdrop
+        let resolvedImage = Self.loadBackgroundImage(for: screen, config: lockConfig)
+        let palette = LockThemePalette.resolve(config: lockConfig)
         let backdrop = LockBackdropView(
             frame: root.bounds,
-            style: lockConfig.backgroundStyle,
-            wallpaperImage: lockConfig.backgroundStyle == .wallpaper ? Self.loadWallpaper(for: screen) : nil
+            config: lockConfig,
+            palette: palette,
+            backgroundImage: resolvedImage
         )
         backdrop.autoresizingMask = [.width, .height]
         root.addSubview(backdrop)
@@ -928,30 +929,54 @@ private final class LockScreenWindow: NSPanel, NSTextFieldDelegate {
         textShadow.shadowBlurRadius = 18
         textShadow.shadowOffset = NSSize(width: 0, height: -3)
 
-        timeLabel.font = .monospacedDigitSystemFont(ofSize: isPrimary ? 96 : 64, weight: .semibold)
+        let isBottomLeft = isPrimary && lockConfig.clockPosition == .bottomLeft
+        let textAlign: NSTextAlignment = isBottomLeft ? .left : .center
+        timeLabel.font = Self.clockFont(config: lockConfig, isPrimary: isPrimary)
         timeLabel.textColor = .white
-        timeLabel.alignment = .center
+        timeLabel.alignment = textAlign
         timeLabel.shadow = textShadow
         timeLabel.translatesAutoresizingMaskIntoConstraints = false
 
-        dateLabel.font = .systemFont(ofSize: isPrimary ? 22 : 17, weight: .medium)
+        let dateFontSize: CGFloat = {
+            guard isPrimary else { return 17 }
+            switch lockConfig.clockSize {
+            case .small: return 19
+            case .medium: return 22
+            case .large: return 25
+            }
+        }()
+        dateLabel.font = .systemFont(ofSize: dateFontSize, weight: lockConfig.clockFontStyle == .thin ? .light : .medium)
         dateLabel.textColor = NSColor.white.withAlphaComponent(0.92)
-        dateLabel.alignment = .center
+        dateLabel.alignment = textAlign
         dateLabel.shadow = textShadow
+        dateLabel.isHidden = !lockConfig.showDate
         dateLabel.translatesAutoresizingMaskIntoConstraints = false
 
         let heroStack = NSStackView(views: [timeLabel, dateLabel])
         heroStack.orientation = .vertical
-        heroStack.alignment = .centerX
+        heroStack.alignment = isBottomLeft ? .leading : .centerX
         heroStack.spacing = 6
         heroStack.translatesAutoresizingMaskIntoConstraints = false
         curtainContainer.addSubview(heroStack)
 
         if isPrimary {
-            NSLayoutConstraint.activate([
-                heroStack.centerXAnchor.constraint(equalTo: curtainContainer.centerXAnchor),
-                heroStack.topAnchor.constraint(equalTo: curtainContainer.topAnchor, constant: round(size.height * 0.16))
-            ])
+            switch lockConfig.clockPosition {
+            case .topCenter:
+                NSLayoutConstraint.activate([
+                    heroStack.centerXAnchor.constraint(equalTo: curtainContainer.centerXAnchor),
+                    heroStack.topAnchor.constraint(equalTo: curtainContainer.topAnchor, constant: round(size.height * 0.16))
+                ])
+            case .center:
+                NSLayoutConstraint.activate([
+                    heroStack.centerXAnchor.constraint(equalTo: curtainContainer.centerXAnchor),
+                    heroStack.centerYAnchor.constraint(equalTo: curtainContainer.centerYAnchor, constant: -36)
+                ])
+            case .bottomLeft:
+                NSLayoutConstraint.activate([
+                    heroStack.leadingAnchor.constraint(equalTo: curtainContainer.leadingAnchor, constant: 68),
+                    heroStack.bottomAnchor.constraint(equalTo: curtainContainer.bottomAnchor, constant: -116)
+                ])
+            }
         } else {
             NSLayoutConstraint.activate([
                 heroStack.centerXAnchor.constraint(equalTo: curtainContainer.centerXAnchor),
@@ -960,42 +985,30 @@ private final class LockScreenWindow: NSPanel, NSTextFieldDelegate {
         }
 
         let message = lockConfig.customMessage.trimmingCharacters(in: .whitespacesAndNewlines)
-        if isPrimary && !message.isEmpty {
-            let msgPill = makeStatusMessagePill(message)
+        if isPrimary && lockConfig.showStatusMessage && !message.isEmpty {
+            let msgPill = makeStatusMessagePill(message, accentColor: palette.accent)
             curtainContainer.addSubview(msgPill)
-            NSLayoutConstraint.activate([
-                msgPill.centerXAnchor.constraint(equalTo: curtainContainer.centerXAnchor),
-                msgPill.topAnchor.constraint(equalTo: heroStack.bottomAnchor, constant: 28)
-            ])
+            if isBottomLeft {
+                NSLayoutConstraint.activate([
+                    msgPill.leadingAnchor.constraint(equalTo: heroStack.leadingAnchor),
+                    msgPill.bottomAnchor.constraint(equalTo: heroStack.topAnchor, constant: -20)
+                ])
+            } else {
+                NSLayoutConstraint.activate([
+                    msgPill.centerXAnchor.constraint(equalTo: curtainContainer.centerXAnchor),
+                    msgPill.topAnchor.constraint(equalTo: heroStack.bottomAnchor, constant: 26)
+                ])
+            }
         }
 
         if isPrimary {
-            unlockButton.configure(requiresAuth: lockConfig.requireAuthentication)
-            unlockButton.onClick = { [weak self] in self?.onUnlockRequested?() }
-            curtainContainer.addSubview(unlockButton)
-
-            let sleepHint = lockConfig.preventSleep ? "后台任务与屏幕保持唤醒" : "锁屏保护中"
-            hintLabel.stringValue = "按 \(lockConfig.hotkey.displayString) 或空格键解锁 · \(sleepHint)"
-            hintLabel.font = .systemFont(ofSize: 12.5, weight: .regular)
-            hintLabel.textColor = NSColor.white.withAlphaComponent(0.64)
-            hintLabel.alignment = .center
-            hintLabel.translatesAutoresizingMaskIntoConstraints = false
-            curtainContainer.addSubview(hintLabel)
-
-            NSLayoutConstraint.activate([
-                hintLabel.centerXAnchor.constraint(equalTo: curtainContainer.centerXAnchor),
-                hintLabel.bottomAnchor.constraint(equalTo: curtainContainer.bottomAnchor, constant: -34),
-                unlockButton.centerXAnchor.constraint(equalTo: curtainContainer.centerXAnchor),
-                unlockButton.bottomAnchor.constraint(equalTo: hintLabel.topAnchor, constant: -14)
-            ])
-
-            buildSignInUI(in: root)
+            buildSignInUI(in: root, accentColor: palette.accent)
         }
 
         contentView = root
     }
 
-    private func buildSignInUI(in root: NSView) {
+    private func buildSignInUI(in root: NSView, accentColor: NSColor) {
         signInContainer.frame = root.bounds
         signInContainer.autoresizingMask = [.width, .height]
         signInContainer.wantsLayer = true
@@ -1056,11 +1069,11 @@ private final class LockScreenWindow: NSPanel, NSTextFieldDelegate {
 
         let accentLine = NSView()
         accentLine.wantsLayer = true
-        accentLine.layer?.backgroundColor = NSColor(calibratedRed: 0.35, green: 0.72, blue: 1.0, alpha: 0.92).cgColor
+        accentLine.layer?.backgroundColor = accentColor.withAlphaComponent(0.92).cgColor
         accentLine.translatesAutoresizingMaskIntoConstraints = false
 
         passwordField.placeholderAttributedString = NSAttributedString(
-            string: "输入系统登录密码",
+            string: L10n.t("输入系统登录密码", "Enter macOS password"),
             attributes: [
                 .foregroundColor: NSColor.white.withAlphaComponent(0.50),
                 .font: NSFont.systemFont(ofSize: 14, weight: .regular)
@@ -1135,7 +1148,7 @@ private final class LockScreenWindow: NSPanel, NSTextFieldDelegate {
         // Subtle return button
         backButton.isBordered = false
         backButton.attributedTitle = NSAttributedString(
-            string: "返回锁屏 (Esc)",
+            string: L10n.t("返回锁屏 (Esc)", "Back to Lock Screen (Esc)"),
             attributes: [
                 .foregroundColor: NSColor.white.withAlphaComponent(0.72),
                 .font: NSFont.systemFont(ofSize: 12.5, weight: .regular)
@@ -1161,7 +1174,7 @@ private final class LockScreenWindow: NSPanel, NSTextFieldDelegate {
         ])
     }
 
-    private func makeStatusMessagePill(_ text: String) -> NSView {
+    private func makeStatusMessagePill(_ text: String, accentColor: NSColor) -> NSView {
         let pill = NSView()
         pill.wantsLayer = true
         pill.layer?.cornerRadius = 18
@@ -1173,7 +1186,7 @@ private final class LockScreenWindow: NSPanel, NSTextFieldDelegate {
         let dot = NSView()
         dot.wantsLayer = true
         dot.layer?.cornerRadius = 4
-        dot.layer?.backgroundColor = NSColor(calibratedRed: 0.30, green: 0.78, blue: 1.0, alpha: 1.0).cgColor
+        dot.layer?.backgroundColor = accentColor.cgColor
         dot.translatesAutoresizingMaskIntoConstraints = false
 
         let label = NSTextField(labelWithString: text)
@@ -1198,6 +1211,59 @@ private final class LockScreenWindow: NSPanel, NSTextFieldDelegate {
         return pill
     }
 
+    private static func clockFont(config: LockScreenConfiguration, isPrimary: Bool) -> NSFont {
+        let size: CGFloat
+        if isPrimary {
+            switch config.clockSize {
+            case .small: size = 76
+            case .medium: size = 96
+            case .large: size = 122
+            }
+        } else {
+            switch config.clockSize {
+            case .small: size = 52
+            case .medium: size = 64
+            case .large: size = 78
+            }
+        }
+        switch config.clockFontStyle {
+        case .modern:
+            return .monospacedDigitSystemFont(ofSize: size, weight: .semibold)
+        case .thin:
+            return .monospacedDigitSystemFont(ofSize: size, weight: .ultraLight)
+        case .rounded:
+            let base = NSFont.systemFont(ofSize: size, weight: .semibold)
+            if let roundedDesc = base.fontDescriptor.withDesign(.rounded) {
+                let monoDesc = roundedDesc.addingAttributes([
+                    .featureSettings: [[
+                        NSFontDescriptor.FeatureKey.typeIdentifier: kNumberSpacingType,
+                        NSFontDescriptor.FeatureKey.selectorIdentifier: kMonospacedNumbersSelector
+                    ]]
+                ])
+                if let font = NSFont(descriptor: monoDesc, size: size) {
+                    return font
+                }
+            }
+            return .monospacedDigitSystemFont(ofSize: size, weight: .semibold)
+        }
+    }
+
+    private static func loadBackgroundImage(for screen: NSScreen, config: LockScreenConfiguration) -> NSImage? {
+        switch config.backgroundStyle {
+        case .customImage:
+            let path = config.customImagePath.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !path.isEmpty, FileManager.default.isReadableFile(atPath: path),
+               let image = NSImage(contentsOfFile: path) {
+                return image
+            }
+            return loadWallpaper(for: screen)
+        case .wallpaper:
+            return loadWallpaper(for: screen)
+        case .minimalDark, .solidColor:
+            return nil
+        }
+    }
+
     private static func loadWallpaper(for screen: NSScreen) -> NSImage? {
         guard let url = NSWorkspace.shared.desktopImageURL(for: screen),
               FileManager.default.isReadableFile(atPath: url.path) else { return nil }
@@ -1207,32 +1273,127 @@ private final class LockScreenWindow: NSPanel, NSTextFieldDelegate {
     }
 }
 
-private final class LockBackdropView: NSView {
-    private let style: LockScreenBackgroundStyle
-    private let wallpaperImage: NSImage?
+private struct LockThemePalette {
+    let top: NSColor
+    let mid: NSColor
+    let bottom: NSColor
+    let glow: NSColor
+    let accent: NSColor
+    let solid: NSColor
 
-    init(frame: CGRect, style: LockScreenBackgroundStyle, wallpaperImage: NSImage?) {
-        self.style = style
-        self.wallpaperImage = wallpaperImage
+    static func resolve(config: LockScreenConfiguration) -> LockThemePalette {
+        let customPrimary = nsColor(fromHex: config.customPrimaryHex) ?? NSColor(calibratedRed: 0.08, green: 0.13, blue: 0.23, alpha: 1.0)
+        let customAccent = nsColor(fromHex: config.customAccentHex) ?? NSColor(calibratedRed: 0.22, green: 0.61, blue: 1.0, alpha: 1.0)
+
+        if config.backgroundStyle == .solidColor {
+            return LockThemePalette(
+                top: customPrimary,
+                mid: customPrimary,
+                bottom: customPrimary,
+                glow: customAccent,
+                accent: customAccent,
+                solid: customPrimary
+            )
+        }
+
+        switch config.colorTheme {
+        case .oceanBlue:
+            return LockThemePalette(
+                top: NSColor(calibratedRed: 0.08, green: 0.13, blue: 0.23, alpha: 1.0),
+                mid: NSColor(calibratedRed: 0.05, green: 0.07, blue: 0.14, alpha: 1.0),
+                bottom: NSColor(calibratedRed: 0.03, green: 0.04, blue: 0.08, alpha: 1.0),
+                glow: NSColor(calibratedRed: 0.16, green: 0.48, blue: 0.88, alpha: 0.26),
+                accent: NSColor(calibratedRed: 0.30, green: 0.76, blue: 1.0, alpha: 1.0),
+                solid: customPrimary
+            )
+        case .midnightBlack:
+            return LockThemePalette(
+                top: NSColor(calibratedRed: 0.08, green: 0.08, blue: 0.09, alpha: 1.0),
+                mid: NSColor(calibratedRed: 0.04, green: 0.04, blue: 0.05, alpha: 1.0),
+                bottom: NSColor(calibratedRed: 0.01, green: 0.01, blue: 0.02, alpha: 1.0),
+                glow: NSColor(calibratedWhite: 0.85, alpha: 0.10),
+                accent: NSColor(calibratedWhite: 0.88, alpha: 1.0),
+                solid: customPrimary
+            )
+        case .twilightPurple:
+            return LockThemePalette(
+                top: NSColor(calibratedRed: 0.16, green: 0.09, blue: 0.24, alpha: 1.0),
+                mid: NSColor(calibratedRed: 0.09, green: 0.06, blue: 0.16, alpha: 1.0),
+                bottom: NSColor(calibratedRed: 0.04, green: 0.03, blue: 0.09, alpha: 1.0),
+                glow: NSColor(calibratedRed: 0.58, green: 0.32, blue: 0.96, alpha: 0.26),
+                accent: NSColor(calibratedRed: 0.74, green: 0.54, blue: 1.0, alpha: 1.0),
+                solid: customPrimary
+            )
+        case .forestEmerald:
+            return LockThemePalette(
+                top: NSColor(calibratedRed: 0.05, green: 0.16, blue: 0.14, alpha: 1.0),
+                mid: NSColor(calibratedRed: 0.03, green: 0.10, blue: 0.09, alpha: 1.0),
+                bottom: NSColor(calibratedRed: 0.02, green: 0.05, blue: 0.05, alpha: 1.0),
+                glow: NSColor(calibratedRed: 0.15, green: 0.74, blue: 0.56, alpha: 0.24),
+                accent: NSColor(calibratedRed: 0.28, green: 0.88, blue: 0.68, alpha: 1.0),
+                solid: customPrimary
+            )
+        case .warmAmber:
+            return LockThemePalette(
+                top: NSColor(calibratedRed: 0.20, green: 0.12, blue: 0.07, alpha: 1.0),
+                mid: NSColor(calibratedRed: 0.12, green: 0.07, blue: 0.04, alpha: 1.0),
+                bottom: NSColor(calibratedRed: 0.05, green: 0.03, blue: 0.02, alpha: 1.0),
+                glow: NSColor(calibratedRed: 0.94, green: 0.56, blue: 0.20, alpha: 0.24),
+                accent: NSColor(calibratedRed: 1.0, green: 0.72, blue: 0.34, alpha: 1.0),
+                solid: customPrimary
+            )
+        case .custom:
+            let top = customPrimary
+            let mid = customPrimary.blended(withFraction: 0.45, of: .black) ?? customPrimary
+            let bottom = customPrimary.blended(withFraction: 0.78, of: .black) ?? .black
+            return LockThemePalette(
+                top: top,
+                mid: mid,
+                bottom: bottom,
+                glow: customAccent.withAlphaComponent(0.28),
+                accent: customAccent,
+                solid: customPrimary
+            )
+        }
+    }
+
+    static func nsColor(fromHex hex: String) -> NSColor? {
+        guard let rgb = LockScreenRGBColor(hex: hex) else { return nil }
+        return NSColor(srgbRed: rgb.red, green: rgb.green, blue: rgb.blue, alpha: 1.0)
+    }
+}
+
+private final class LockBackdropView: NSView {
+    private let config: LockScreenConfiguration
+    private let palette: LockThemePalette
+    private let backgroundImage: NSImage?
+
+    init(frame: CGRect, config: LockScreenConfiguration, palette: LockThemePalette, backgroundImage: NSImage?) {
+        self.config = config
+        self.palette = palette
+        self.backgroundImage = backgroundImage
         super.init(frame: frame)
         wantsLayer = true
-        if style == .wallpaper, let wallpaperImage {
+        if (config.backgroundStyle == .wallpaper || config.backgroundStyle == .customImage), let backgroundImage {
             let imageHost = NSView(frame: bounds)
             imageHost.autoresizingMask = [.width, .height]
             imageHost.wantsLayer = true
-            imageHost.layer?.contents = wallpaperImage.cgImage(forProposedRect: nil, context: nil, hints: nil)
+            imageHost.layer?.contents = backgroundImage.cgImage(forProposedRect: nil, context: nil, hints: nil)
             imageHost.layer?.contentsGravity = .resizeAspectFill
             addSubview(imageHost)
 
-            let blur = NSVisualEffectView(frame: bounds)
-            blur.autoresizingMask = [.width, .height]
-            blur.material = .hudWindow
-            blur.blendingMode = .withinWindow
-            blur.state = .active
-            blur.alphaValue = 0.42
-            addSubview(blur)
+            let blurAmount = config.clampedBlurIntensity
+            if blurAmount > 0.01 {
+                let blur = NSVisualEffectView(frame: bounds)
+                blur.autoresizingMask = [.width, .height]
+                blur.material = .hudWindow
+                blur.blendingMode = .withinWindow
+                blur.state = .active
+                blur.alphaValue = CGFloat(blurAmount)
+                addSubview(blur)
+            }
 
-            let vignette = LockVignetteView(frame: bounds)
+            let vignette = LockVignetteView(frame: bounds, dimIntensity: config.clampedDimIntensity)
             vignette.autoresizingMask = [.width, .height]
             addSubview(vignette)
         }
@@ -1242,100 +1403,61 @@ private final class LockBackdropView: NSView {
 
     override func draw(_ dirtyRect: NSRect) {
         super.draw(dirtyRect)
-        if style == .wallpaper && wallpaperImage != nil { return }
+        if (config.backgroundStyle == .wallpaper || config.backgroundStyle == .customImage) && backgroundImage != nil {
+            return
+        }
+        if config.backgroundStyle == .solidColor {
+            palette.solid.setFill()
+            bounds.fill()
+            let dim = config.clampedDimIntensity
+            if dim > 0.01 {
+                NSColor.black.withAlphaComponent(CGFloat(dim * 0.55)).setFill()
+                bounds.fill()
+            }
+            return
+        }
+
         let bg = NSGradient(colorsAndLocations:
-            (NSColor(calibratedRed: 0.08, green: 0.12, blue: 0.22, alpha: 1.0), 0.0),
-            (NSColor(calibratedRed: 0.05, green: 0.07, blue: 0.13, alpha: 1.0), 0.52),
-            (NSColor(calibratedRed: 0.03, green: 0.04, blue: 0.08, alpha: 1.0), 1.0)
+            (palette.top, 0.0),
+            (palette.mid, 0.52),
+            (palette.bottom, 1.0)
         )
         bg?.draw(in: bounds, angle: -90)
 
         let glowCenter = CGPoint(x: bounds.midX, y: bounds.height * 0.78)
         let glow = NSGradient(
-            starting: NSColor(calibratedRed: 0.16, green: 0.48, blue: 0.88, alpha: 0.24),
-            ending: NSColor(calibratedRed: 0.16, green: 0.48, blue: 0.88, alpha: 0.0)
+            starting: palette.glow,
+            ending: palette.glow.withAlphaComponent(0.0)
         )
-        glow?.draw(fromCenter: glowCenter, radius: 0, toCenter: glowCenter, radius: bounds.width * 0.45, options: [])
+        glow?.draw(fromCenter: glowCenter, radius: 0, toCenter: glowCenter, radius: bounds.width * 0.46, options: [])
+
+        let extraDim = max(0, config.clampedDimIntensity - 0.36)
+        if extraDim > 0.01 {
+            NSColor.black.withAlphaComponent(CGFloat(extraDim * 0.7)).setFill()
+            bounds.fill()
+        }
     }
 }
 
 private final class LockVignetteView: NSView {
-    override func draw(_ dirtyRect: NSRect) {
-        let vignette = NSGradient(colorsAndLocations:
-            (NSColor.black.withAlphaComponent(0.40), 0.0),
-            (NSColor.black.withAlphaComponent(0.20), 0.46),
-            (NSColor.black.withAlphaComponent(0.52), 1.0)
-        )
-        vignette?.draw(in: bounds, angle: -90)
-    }
-}
+    private let dimIntensity: Double
 
-private final class LockUnlockPillView: NSView {
-    var onClick: (() -> Void)?
-    private let iconView = NSImageView()
-    private let titleLabel = NSTextField(labelWithString: "")
-    private var area: NSTrackingArea?
-    private var hovered = false
-
-    override init(frame frameRect: NSRect) {
-        super.init(frame: frameRect)
-        translatesAutoresizingMaskIntoConstraints = false
-        wantsLayer = true
-        layer?.cornerRadius = 22
-        layer?.borderWidth = 1
-
-        iconView.contentTintColor = .white
-        iconView.translatesAutoresizingMaskIntoConstraints = false
-
-        titleLabel.font = .systemFont(ofSize: 14, weight: .medium)
-        titleLabel.textColor = .white
-        titleLabel.translatesAutoresizingMaskIntoConstraints = false
-
-        let stack = NSStackView(views: [iconView, titleLabel])
-        stack.orientation = .horizontal
-        stack.alignment = .centerY
-        stack.spacing = 8
-        stack.translatesAutoresizingMaskIntoConstraints = false
-        addSubview(stack)
-
-        NSLayoutConstraint.activate([
-            heightAnchor.constraint(equalToConstant: 44),
-            stack.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 22),
-            stack.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -22),
-            stack.centerYAnchor.constraint(equalTo: centerYAnchor)
-        ])
-        updateStyle()
+    init(frame: NSRect, dimIntensity: Double) {
+        self.dimIntensity = dimIntensity
+        super.init(frame: frame)
     }
 
     required init?(coder: NSCoder) { nil }
-    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
-    override func hitTest(_ point: NSPoint) -> NSView? { bounds.contains(convert(point, from: superview)) ? self : nil }
 
-    func configure(requiresAuth: Bool) {
-        let symbol = requiresAuth ? "lock.fill" : "lock.open.fill"
-        iconView.image = NSImage(systemSymbolName: symbol, accessibilityDescription: "Unlock")?
-            .withSymbolConfiguration(.init(pointSize: 14, weight: .medium))
-        titleLabel.stringValue = requiresAuth ? "点击解锁（触控 ID / 密码）" : "点击解锁"
-    }
-
-    override func updateTrackingAreas() {
-        super.updateTrackingAreas()
-        if let area { removeTrackingArea(area) }
-        let next = NSTrackingArea(rect: bounds, options: [.mouseEnteredAndExited, .activeAlways, .inVisibleRect], owner: self)
-        area = next
-        addTrackingArea(next)
-    }
-
-    override func mouseEntered(with event: NSEvent) { hovered = true; updateStyle() }
-    override func mouseExited(with event: NSEvent) { hovered = false; updateStyle() }
-    override func mouseDown(with event: NSEvent) {}
-    override func mouseUp(with event: NSEvent) {
-        if bounds.contains(convert(event.locationInWindow, from: nil)) { onClick?() }
-    }
-
-    private func updateStyle() {
-        layer?.backgroundColor = NSColor.white.withAlphaComponent(hovered ? 0.24 : 0.14).cgColor
-        layer?.borderColor = NSColor.white.withAlphaComponent(hovered ? 0.34 : 0.22).cgColor
+    override func draw(_ dirtyRect: NSRect) {
+        let base = CGFloat(min(max(dimIntensity, 0.0), 0.85))
+        guard base > 0.005 else { return }
+        let vignette = NSGradient(colorsAndLocations:
+            (NSColor.black.withAlphaComponent(min(base * 1.05, 0.90)), 0.0),
+            (NSColor.black.withAlphaComponent(base * 0.58), 0.46),
+            (NSColor.black.withAlphaComponent(min(base * 1.25, 0.92)), 1.0)
+        )
+        vignette?.draw(in: bounds, angle: -90)
     }
 }
 

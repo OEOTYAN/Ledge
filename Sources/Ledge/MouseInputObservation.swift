@@ -194,7 +194,7 @@ final class MouseInputObservation {
             let topInset: CGFloat = target.snapped && target.frame.minY > (visibleFrame?.minY ?? 0) + 8 ? 5 : 0
             guard isRestorableByDrag,
                   point.y >= target.frame.minY + topInset, point.y < target.frame.minY + 64,
-                  point.x > target.frame.minX + 90, point.x < target.frame.maxX - 138,
+                  point.x > target.frame.minX + 74, point.x < target.frame.maxX - 4,
                   AXAccess.isDraggableTitlebar(at: point, pid: target.pid, expectedWindowID: target.windowID) else { continue }
             return target
         }

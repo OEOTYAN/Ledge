@@ -228,9 +228,9 @@ final class AppRegistry {
         let fm = FileManager.default
         let home = fm.homeDirectoryForCurrentUser
         let folders: [(URL, String)] = [
-            (home.appendingPathComponent("Desktop", isDirectory: true), "桌面"),
-            (home.appendingPathComponent("Downloads", isDirectory: true), "下载"),
-            (home.appendingPathComponent("Documents", isDirectory: true), "文稿")
+            (home.appendingPathComponent("Desktop", isDirectory: true), "Desktop"),
+            (home.appendingPathComponent("Downloads", isDirectory: true), "Downloads"),
+            (home.appendingPathComponent("Documents", isDirectory: true), "Documents")
         ]
         var collected: [RecentFileItem] = []
         for (folderURL, label) in folders {
@@ -493,6 +493,7 @@ final class TaskbarStore {
             self.configuration = Self.buildInitialConfiguration()
             persist()
         }
+        L10n.language = self.configuration.language
     }
 
     func update(_ transform: (inout TaskbarConfiguration) -> Void) {
@@ -501,6 +502,7 @@ final class TaskbarStore {
         next.barHeight = next.clampedBarHeight
         guard next != configuration else { return }
         configuration = next
+        L10n.language = configuration.language
         persist()
         onChange?(configuration)
     }
@@ -588,6 +590,7 @@ final class TaskbarStore {
     func resetDefaults() {
         let fresh = Self.buildInitialConfiguration()
         configuration = fresh
+        L10n.language = configuration.language
         persist()
         onChange?(configuration)
     }

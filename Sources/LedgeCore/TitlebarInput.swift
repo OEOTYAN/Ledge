@@ -42,7 +42,8 @@ public enum TitlebarHitPolicy {
         let between = ancestry.dropLast()
         let inTabGroup = between.dropFirst().contains { $0.role == "AXTabGroup" }
         if inTabGroup {
-            // In Chromium/Chrome, empty titlebar drag space is an empty AXGroup directly under AXTabGroup.
+            // In Chromium/Chrome, empty titlebar drag space is an empty AXGroup directly under AXTabGroup,
+            // whereas nested AXGroups inside the tab-strip container overlap tabs and must pass through.
             guard hit.role == "AXGroup", !hit.hasChildren,
                   ancestry.count >= 3, ancestry[1].role == "AXTabGroup" else { return false }
         }

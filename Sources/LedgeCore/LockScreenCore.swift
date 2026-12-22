@@ -3,7 +3,66 @@ import CoreGraphics
 
 public enum LockScreenBackgroundStyle: String, Codable, CaseIterable, Equatable {
     case wallpaper
+    case customImage
     case minimalDark
+    case solidColor
+}
+
+public enum LockScreenColorTheme: String, Codable, CaseIterable, Equatable {
+    case oceanBlue
+    case midnightBlack
+    case twilightPurple
+    case forestEmerald
+    case warmAmber
+    case custom
+}
+
+public enum LockScreenClockPosition: String, Codable, CaseIterable, Equatable {
+    case topCenter
+    case center
+    case bottomLeft
+}
+
+public enum LockScreenClockSize: String, Codable, CaseIterable, Equatable {
+    case small
+    case medium
+    case large
+}
+
+public enum LockScreenClockFontStyle: String, Codable, CaseIterable, Equatable {
+    case modern
+    case thin
+    case rounded
+}
+
+public struct LockScreenRGBColor: Equatable {
+    public let red: Double
+    public let green: Double
+    public let blue: Double
+
+    public init(red: Double, green: Double, blue: Double) {
+        self.red = min(max(red, 0), 1)
+        self.green = min(max(green, 0), 1)
+        self.blue = min(max(blue, 0), 1)
+    }
+
+    public init?(hex: String) {
+        var cleaned = hex.trimmingCharacters(in: .whitespacesAndNewlines)
+        if cleaned.hasPrefix("#") { cleaned.removeFirst() }
+        guard cleaned.count == 6, let value = UInt32(cleaned, radix: 16) else { return nil }
+        self.red = Double((value >> 16) & 0xFF) / 255.0
+        self.green = Double((value >> 8) & 0xFF) / 255.0
+        self.blue = Double(value & 0xFF) / 255.0
+    }
+
+    public var hexString: String {
+        String(
+            format: "#%02X%02X%02X",
+            Int(round(red * 255)),
+            Int(round(green * 255)),
+            Int(round(blue * 255))
+        )
+    }
 }
 
 public struct LockScreenHotkey: Codable, Equatable {
@@ -127,7 +186,22 @@ public struct LockScreenConfiguration: Codable, Equatable {
     public var requireAuthentication: Bool
     public var preventSleep: Bool
     public var backgroundStyle: LockScreenBackgroundStyle
+    public var customImagePath: String
+    public var colorTheme: LockScreenColorTheme
+    public var customPrimaryHex: String
+    public var customAccentHex: String
+    public var blurIntensity: Double
+    public var dimIntensity: Double
+    public var clockPosition: LockScreenClockPosition
+    public var clockSize: LockScreenClockSize
+    public var clockFontStyle: LockScreenClockFontStyle
+    public var showDate: Bool
+    public var showSeconds: Bool
+    public var showStatusMessage: Bool
     public var customMessage: String
+
+    public var clampedBlurIntensity: Double { min(max(blurIntensity, 0.0), 1.0) }
+    public var clampedDimIntensity: Double { min(max(dimIntensity, 0.0), 0.85) }
 
     public init(
         enabled: Bool = true,
@@ -135,6 +209,18 @@ public struct LockScreenConfiguration: Codable, Equatable {
         requireAuthentication: Bool = true,
         preventSleep: Bool = true,
         backgroundStyle: LockScreenBackgroundStyle = .wallpaper,
+        customImagePath: String = "",
+        colorTheme: LockScreenColorTheme = .oceanBlue,
+        customPrimaryHex: String = "#14223B",
+        customAccentHex: String = "#389CFF",
+        blurIntensity: Double = 0.42,
+        dimIntensity: Double = 0.36,
+        clockPosition: LockScreenClockPosition = .topCenter,
+        clockSize: LockScreenClockSize = .medium,
+        clockFontStyle: LockScreenClockFontStyle = .modern,
+        showDate: Bool = true,
+        showSeconds: Bool = false,
+        showStatusMessage: Bool = false,
         customMessage: String = ""
     ) {
         self.enabled = enabled
@@ -142,11 +228,25 @@ public struct LockScreenConfiguration: Codable, Equatable {
         self.requireAuthentication = requireAuthentication
         self.preventSleep = preventSleep
         self.backgroundStyle = backgroundStyle
+        self.customImagePath = customImagePath
+        self.colorTheme = colorTheme
+        self.customPrimaryHex = customPrimaryHex
+        self.customAccentHex = customAccentHex
+        self.blurIntensity = blurIntensity
+        self.dimIntensity = dimIntensity
+        self.clockPosition = clockPosition
+        self.clockSize = clockSize
+        self.clockFontStyle = clockFontStyle
+        self.showDate = showDate
+        self.showSeconds = showSeconds
+        self.showStatusMessage = showStatusMessage
         self.customMessage = customMessage
     }
 
     private enum CodingKeys: String, CodingKey {
         case enabled, hotkey, requireAuthentication, preventSleep, backgroundStyle, customMessage
+        case customImagePath, colorTheme, customPrimaryHex, customAccentHex
+        case blurIntensity, dimIntensity, clockPosition, clockSize, clockFontStyle, showDate, showSeconds, showStatusMessage
     }
 
     public init(from decoder: Decoder) throws {
@@ -156,6 +256,18 @@ public struct LockScreenConfiguration: Codable, Equatable {
         requireAuthentication = try container.decodeIfPresent(Bool.self, forKey: .requireAuthentication) ?? true
         preventSleep = try container.decodeIfPresent(Bool.self, forKey: .preventSleep) ?? true
         backgroundStyle = try container.decodeIfPresent(LockScreenBackgroundStyle.self, forKey: .backgroundStyle) ?? .wallpaper
+        customImagePath = try container.decodeIfPresent(String.self, forKey: .customImagePath) ?? ""
+        colorTheme = try container.decodeIfPresent(LockScreenColorTheme.self, forKey: .colorTheme) ?? .oceanBlue
+        customPrimaryHex = try container.decodeIfPresent(String.self, forKey: .customPrimaryHex) ?? "#14223B"
+        customAccentHex = try container.decodeIfPresent(String.self, forKey: .customAccentHex) ?? "#389CFF"
+        blurIntensity = try container.decodeIfPresent(Double.self, forKey: .blurIntensity) ?? 0.42
+        dimIntensity = try container.decodeIfPresent(Double.self, forKey: .dimIntensity) ?? 0.36
+        clockPosition = try container.decodeIfPresent(LockScreenClockPosition.self, forKey: .clockPosition) ?? .topCenter
+        clockSize = try container.decodeIfPresent(LockScreenClockSize.self, forKey: .clockSize) ?? .medium
+        clockFontStyle = try container.decodeIfPresent(LockScreenClockFontStyle.self, forKey: .clockFontStyle) ?? .modern
+        showDate = try container.decodeIfPresent(Bool.self, forKey: .showDate) ?? true
+        showSeconds = try container.decodeIfPresent(Bool.self, forKey: .showSeconds) ?? false
+        showStatusMessage = try container.decodeIfPresent(Bool.self, forKey: .showStatusMessage) ?? false
         customMessage = try container.decodeIfPresent(String.self, forKey: .customMessage) ?? ""
     }
 }
