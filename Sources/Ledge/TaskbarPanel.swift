@@ -685,8 +685,8 @@ final class TaskbarPanel: NSPanel {
     private var currentConfig = TaskbarConfiguration()
     private var currentLayout = TaskbarTileLayout(tileWidth: 42, tileHeight: 38, iconSize: 32, spacing: 3, scrollable: false)
     private var reorderSession: PinnedReorderSession?
+    private var dockLeadingConstraint: NSLayoutConstraint?
     private var dockWidthConstraint: NSLayoutConstraint?
-    private var dockHeightConstraint: NSLayoutConstraint?
     private var dockRowWidthConstraint: NSLayoutConstraint?
 
     init(displayID: UInt32) {
@@ -718,8 +718,7 @@ final class TaskbarPanel: NSPanel {
 
     func screenRect(forGroupID id: String) -> CGRect? {
         guard let tile = tileViewsByID[id] else { return nil }
-        let rectInWindow = tile.convert(tile.bounds, to: nil)
-        return convertToScreen(rectInWindow)
+        return convertToScreen(tile.visualCardRectInWindow())
     }
 
     func update(plan: TaskbarDisplayPlan, configuration: TaskbarConfiguration, frame targetFrame: CGRect, startMenuOpen: Bool) {
@@ -734,14 +733,17 @@ final class TaskbarPanel: NSPanel {
         let rightReserve: CGFloat = clockWidth + (configuration.showDesktopCorner ? 16 : 0) + 16
         let leftReserve: CGFloat = 6
         let maxDockWidth = max(targetFrame.width - leftReserve - rightReserve, 120)
+        let barHeight = targetFrame.height
 
         let totalTiles = plan.groups.count + (configuration.showStartButton ? 1 : 0)
-        let layout = TaskbarGeometry.tileLayout(count: totalTiles, availableWidth: maxDockWidth, barHeight: targetFrame.height)
+        let layout = TaskbarGeometry.tileLayout(count: totalTiles, availableWidth: maxDockWidth, barHeight: barHeight)
         currentLayout = layout
 
-        dockRow.spacing = layout.spacing
+        // Zero inter-tile gaps: each tile absorbs half the spacing + full bar height so Fitts's Law edge/corner clicks never miss.
+        dockRow.spacing = 0
+        dockLeadingConstraint?.constant = configuration.showStartButton ? 0 : leftReserve
         startButton.isHidden = !configuration.showStartButton
-        startButton.setLayout(layout)
+        startButton.setLayout(layout, barHeight: barHeight, leftEdgePadding: leftReserve)
         startButton.setActive(startMenuOpen)
 
         let newIDs = plan.groups.map(\.id)
@@ -762,7 +764,7 @@ final class TaskbarPanel: NSPanel {
                     tile = makeTile(for: group)
                     tileViewsByID[group.id] = tile
                 }
-                tile.update(group: group, layout: layout)
+                tile.update(group: group, layout: layout, barHeight: barHeight)
                 let desiredIndex = index + 1
                 let currentViews = dockRow.arrangedSubviews
                 if desiredIndex < currentViews.count && currentViews[desiredIndex] === tile {
@@ -776,17 +778,18 @@ final class TaskbarPanel: NSPanel {
             orderedGroupIDs = newIDs
         } else {
             for group in plan.groups {
-                tileViewsByID[group.id]?.update(group: group, layout: layout)
+                tileViewsByID[group.id]?.update(group: group, layout: layout, barHeight: barHeight)
             }
         }
 
-        let contentWidth = CGFloat(totalTiles) * layout.tileWidth + CGFloat(max(0, totalTiles - 1)) * layout.spacing
+        let startExtra: CGFloat = configuration.showStartButton ? leftReserve : 0
+        let contentWidth = startExtra + CGFloat(totalTiles) * (layout.tileWidth + layout.spacing)
         let extraMultiWidth = CGFloat(plan.groups.filter(\.hasMultipleWindows).count) * 3
         let totalContentWidth = contentWidth + extraMultiWidth
-        let fittedWidth = min(totalContentWidth, maxDockWidth)
+        let maxVisibleDockWidth = maxDockWidth + startExtra
+        let fittedWidth = min(totalContentWidth, maxVisibleDockWidth)
         dockRowWidthConstraint?.constant = max(totalContentWidth, fittedWidth)
-        dockWidthConstraint?.constant = max(fittedWidth, layout.tileWidth)
-        dockHeightConstraint?.constant = layout.tileHeight
+        dockWidthConstraint?.constant = max(fittedWidth, layout.tileWidth + startExtra)
         updateBarAppearance()
     }
 
@@ -812,16 +815,20 @@ final class TaskbarPanel: NSPanel {
             guard let self, let hostView else { return }
             self.onBarContextMenu?(hostView, point)
         }
+        hostView.leftEdgeFallbackTarget = { [weak self] in
+            guard let self else { return nil }
+            if !self.startButton.isHidden { return self.startButton }
+            return self.dockRow.arrangedSubviews.first(where: { !$0.isHidden })
+        }
 
         startButton.onClick = { [weak self, weak startButton] in
             guard let self, let startButton else { return }
-            let rectInWindow = startButton.convert(startButton.bounds, to: nil)
-            self.onStartClicked?(self.convertToScreen(rectInWindow))
+            self.onStartClicked?(self.convertToScreen(startButton.visualCardRectInWindow()))
         }
 
         dockRow.orientation = .horizontal
-        dockRow.alignment = .centerY
-        dockRow.spacing = 2
+        dockRow.alignment = .top
+        dockRow.spacing = 0
         dockRow.addArrangedSubview(startButton)
         dockRow.translatesAutoresizingMaskIntoConstraints = false
 
@@ -845,7 +852,7 @@ final class TaskbarPanel: NSPanel {
 
         rightTray.orientation = .horizontal
         rightTray.alignment = .centerY
-        rightTray.spacing = 6
+        rightTray.spacing = 4
         rightTray.addArrangedSubview(clockView)
         rightTray.addArrangedSubview(showDesktopSliver)
         rightTray.translatesAutoresizingMaskIntoConstraints = false
@@ -858,10 +865,10 @@ final class TaskbarPanel: NSPanel {
         effectView.addSubview(hostView)
         contentView = effectView
 
+        let leading = dockScrollView.leadingAnchor.constraint(equalTo: hostView.leadingAnchor, constant: 0)
         let width = dockScrollView.widthAnchor.constraint(equalToConstant: 400)
-        let height = dockScrollView.heightAnchor.constraint(equalToConstant: 38)
+        dockLeadingConstraint = leading
         dockWidthConstraint = width
-        dockHeightConstraint = height
 
         NSLayoutConstraint.activate([
             topHairline.topAnchor.constraint(equalTo: hostView.topAnchor),
@@ -869,14 +876,15 @@ final class TaskbarPanel: NSPanel {
             topHairline.trailingAnchor.constraint(equalTo: hostView.trailingAnchor),
             topHairline.heightAnchor.constraint(equalToConstant: 1),
 
-            dockScrollView.leadingAnchor.constraint(equalTo: hostView.leadingAnchor, constant: 6),
-            dockScrollView.centerYAnchor.constraint(equalTo: hostView.centerYAnchor),
+            leading,
+            dockScrollView.topAnchor.constraint(equalTo: hostView.topAnchor),
+            dockScrollView.bottomAnchor.constraint(equalTo: hostView.bottomAnchor),
             width,
-            height,
 
-            rightTray.trailingAnchor.constraint(equalTo: hostView.trailingAnchor, constant: -2),
+            rightTray.trailingAnchor.constraint(equalTo: hostView.trailingAnchor),
             rightTray.topAnchor.constraint(equalTo: hostView.topAnchor),
-            rightTray.bottomAnchor.constraint(equalTo: hostView.bottomAnchor)
+            rightTray.bottomAnchor.constraint(equalTo: hostView.bottomAnchor),
+            showDesktopSliver.heightAnchor.constraint(equalTo: rightTray.heightAnchor)
         ])
         updateBarAppearance()
     }
@@ -885,13 +893,11 @@ final class TaskbarPanel: NSPanel {
         let tile = TaskbarAppTileView(group: initialGroup)
         tile.onLeftClick = { [weak self, weak tile] group, shiftPressed in
             guard let self, let tile else { return }
-            let rectInWindow = tile.convert(tile.bounds, to: nil)
-            self.onGroupLeftClick?(group, shiftPressed, self.convertToScreen(rectInWindow))
+            self.onGroupLeftClick?(group, shiftPressed, self.convertToScreen(tile.visualCardRectInWindow()))
         }
         tile.onMiddleClick = { [weak self, weak tile] group in
             guard let self, let tile else { return }
-            let rectInWindow = tile.convert(tile.bounds, to: nil)
-            self.onGroupMiddleClick?(group, self.convertToScreen(rectInWindow))
+            self.onGroupMiddleClick?(group, self.convertToScreen(tile.visualCardRectInWindow()))
         }
         tile.onRightClick = { [weak self, weak tile] group in
             guard let self, let tile else { return }
@@ -899,8 +905,7 @@ final class TaskbarPanel: NSPanel {
         }
         tile.onHover = { [weak self, weak tile] group, inside in
             guard let self, let tile else { return }
-            let rectInWindow = tile.convert(tile.bounds, to: nil)
-            self.onGroupHover?(group, inside, self.convertToScreen(rectInWindow))
+            self.onGroupHover?(group, inside, self.convertToScreen(tile.visualCardRectInWindow()))
         }
         tile.onBeginDragReorder = { [weak self, weak tile] bundleID, windowX in
             guard let self, let tile else { return }
@@ -1056,7 +1061,18 @@ private final class BarHostView: NSView {
     var onHoverChanged: ((Bool) -> Void)?
     var onRightClick: ((NSPoint) -> Void)?
     var onAppearanceChanged: (() -> Void)?
+    var leftEdgeFallbackTarget: (() -> NSView?)?
     private var area: NSTrackingArea?
+
+    override func hitTest(_ point: NSPoint) -> NSView? {
+        let local = convert(point, from: superview)
+        guard bounds.insetBy(dx: -1, dy: -1).contains(local) else { return nil }
+        let hit = super.hitTest(point)
+        if hit === self, local.x <= 8, let target = leftEdgeFallbackTarget?() {
+            return target
+        }
+        return hit
+    }
 
     override func updateTrackingAreas() {
         super.updateTrackingAreas()
@@ -1080,9 +1096,14 @@ private final class BarHostView: NSView {
 
 private final class LauncherTileView: NSView {
     var onClick: (() -> Void)?
+    private let cardSurface = NSView()
     private let glyphView = AppLauncherGlyphView()
     private var widthConstraint: NSLayoutConstraint?
     private var heightConstraint: NSLayoutConstraint?
+    private var cardLeadingConstraint: NSLayoutConstraint?
+    private var cardTrailingConstraint: NSLayoutConstraint?
+    private var cardTopConstraint: NSLayoutConstraint?
+    private var cardBottomConstraint: NSLayoutConstraint?
     private var glyphWidthConstraint: NSLayoutConstraint?
     private var glyphHeightConstraint: NSLayoutConstraint?
     private var area: NSTrackingArea?
@@ -1094,27 +1115,40 @@ private final class LauncherTileView: NSView {
         super.init(frame: frameRect)
         translatesAutoresizingMaskIntoConstraints = false
         wantsLayer = true
-        layer?.cornerRadius = 7
-        layer?.borderWidth = 0
         toolTip = "应用启动器"
         setAccessibilityElement(true)
         setAccessibilityRole(.button)
         setAccessibilityLabel("应用启动器")
 
+        cardSurface.wantsLayer = true
+        cardSurface.layer?.cornerRadius = 7
+        cardSurface.layer?.borderWidth = 0
+        cardSurface.translatesAutoresizingMaskIntoConstraints = false
+
         glyphView.translatesAutoresizingMaskIntoConstraints = false
-        addSubview(glyphView)
-        let w = widthAnchor.constraint(equalToConstant: 42)
-        let h = heightAnchor.constraint(equalToConstant: 38)
+        addSubview(cardSurface)
+        cardSurface.addSubview(glyphView)
+        let w = widthAnchor.constraint(equalToConstant: 50)
+        let h = heightAnchor.constraint(equalToConstant: 44)
+        let cl = cardSurface.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 6)
+        let cr = cardSurface.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -2)
+        let ct = cardSurface.topAnchor.constraint(equalTo: topAnchor, constant: 3)
+        let cb = cardSurface.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -3)
         let gw = glyphView.widthAnchor.constraint(equalToConstant: 26)
         let gh = glyphView.heightAnchor.constraint(equalToConstant: 26)
         widthConstraint = w
         heightConstraint = h
+        cardLeadingConstraint = cl
+        cardTrailingConstraint = cr
+        cardTopConstraint = ct
+        cardBottomConstraint = cb
         glyphWidthConstraint = gw
         glyphHeightConstraint = gh
         NSLayoutConstraint.activate([
             w, h,
-            glyphView.centerXAnchor.constraint(equalTo: centerXAnchor),
-            glyphView.centerYAnchor.constraint(equalTo: centerYAnchor, constant: 1),
+            cl, cr, ct, cb,
+            glyphView.centerXAnchor.constraint(equalTo: cardSurface.centerXAnchor),
+            glyphView.centerYAnchor.constraint(equalTo: cardSurface.centerYAnchor, constant: 1),
             gw, gh
         ])
         updateStyle()
@@ -1122,10 +1156,21 @@ private final class LauncherTileView: NSView {
 
     required init?(coder: NSCoder) { nil }
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+    override func hitTest(_ point: NSPoint) -> NSView? { bounds.contains(convert(point, from: superview)) ? self : nil }
 
-    func setLayout(_ layout: TaskbarTileLayout) {
-        widthConstraint?.constant = layout.tileWidth
-        heightConstraint?.constant = layout.tileHeight
+    func visualCardRectInWindow() -> CGRect {
+        cardSurface.convert(cardSurface.bounds, to: nil)
+    }
+
+    func setLayout(_ layout: TaskbarTileLayout, barHeight: CGFloat, leftEdgePadding: CGFloat) {
+        let rightGap = layout.spacing - floor(layout.spacing / 2)
+        let vInset = max(2, floor((barHeight - layout.tileHeight) / 2))
+        widthConstraint?.constant = leftEdgePadding + layout.tileWidth + rightGap
+        heightConstraint?.constant = barHeight
+        cardLeadingConstraint?.constant = leftEdgePadding
+        cardTrailingConstraint?.constant = -rightGap
+        cardTopConstraint?.constant = vInset
+        cardBottomConstraint?.constant = -vInset
         let glyphDim = min(max(round(layout.iconSize * 0.82), 20), 30)
         glyphWidthConstraint?.constant = glyphDim
         glyphHeightConstraint?.constant = glyphDim
@@ -1154,7 +1199,7 @@ private final class LauncherTileView: NSView {
     }
 
     override func mouseUp(with event: NSEvent) {
-        let inside = bounds.contains(convert(event.locationInWindow, from: nil))
+        let inside = bounds.insetBy(dx: -1, dy: -1).contains(convert(event.locationInWindow, from: nil))
         pressed = false
         animateGlyph(scale: 1.0)
         updateStyle()
@@ -1187,17 +1232,17 @@ private final class LauncherTileView: NSView {
             let isDark = effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
             let tint = isDark ? NSColor.white : NSColor.black
             if active {
-                layer?.backgroundColor = tint.withAlphaComponent(0.11).cgColor
-                layer?.borderColor = tint.withAlphaComponent(0.06).cgColor
+                cardSurface.layer?.backgroundColor = tint.withAlphaComponent(0.11).cgColor
+                cardSurface.layer?.borderColor = tint.withAlphaComponent(0.06).cgColor
             } else if pressed {
-                layer?.backgroundColor = tint.withAlphaComponent(0.12).cgColor
-                layer?.borderColor = NSColor.clear.cgColor
+                cardSurface.layer?.backgroundColor = tint.withAlphaComponent(0.12).cgColor
+                cardSurface.layer?.borderColor = NSColor.clear.cgColor
             } else if hovered {
-                layer?.backgroundColor = tint.withAlphaComponent(0.07).cgColor
-                layer?.borderColor = NSColor.clear.cgColor
+                cardSurface.layer?.backgroundColor = tint.withAlphaComponent(0.07).cgColor
+                cardSurface.layer?.borderColor = NSColor.clear.cgColor
             } else {
-                layer?.backgroundColor = NSColor.clear.cgColor
-                layer?.borderColor = NSColor.clear.cgColor
+                cardSurface.layer?.backgroundColor = NSColor.clear.cgColor
+                cardSurface.layer?.borderColor = NSColor.clear.cgColor
             }
         }
     }
@@ -1264,6 +1309,7 @@ private final class TaskbarAppTileView: NSView {
     private var group: TaskbarAppGroup
     private var lastRenderedGroup: TaskbarAppGroup?
     private var lastRenderedLayout: TaskbarTileLayout?
+    private var lastRenderedBarHeight: CGFloat = 0
     private var lastIconKey = ""
     private let multiWindowBackPlate = NSView()
     private let cardSurface = NSView()
@@ -1274,7 +1320,14 @@ private final class TaskbarAppTileView: NSView {
 
     private var widthConstraint: NSLayoutConstraint?
     private var heightConstraint: NSLayoutConstraint?
+    private var cardLeadingConstraint: NSLayoutConstraint?
     private var cardTrailingConstraint: NSLayoutConstraint?
+    private var cardTopConstraint: NSLayoutConstraint?
+    private var cardBottomConstraint: NSLayoutConstraint?
+    private var backLeadingConstraint: NSLayoutConstraint?
+    private var backTrailingConstraint: NSLayoutConstraint?
+    private var backTopConstraint: NSLayoutConstraint?
+    private var backBottomConstraint: NSLayoutConstraint?
     private var iconWidthConstraint: NSLayoutConstraint?
     private var iconHeightConstraint: NSLayoutConstraint?
     private var pillWidthConstraint: NSLayoutConstraint?
@@ -1332,30 +1385,37 @@ private final class TaskbarAppTileView: NSView {
         cardSurface.addSubview(indicatorPill)
         cardSurface.addSubview(badgePill)
 
-        let w = widthAnchor.constraint(equalToConstant: 42)
-        let h = heightAnchor.constraint(equalToConstant: 38)
-        let ct = cardSurface.trailingAnchor.constraint(equalTo: trailingAnchor, constant: 0)
+        let w = widthAnchor.constraint(equalToConstant: 45)
+        let h = heightAnchor.constraint(equalToConstant: 44)
+        let cl = cardSurface.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 1)
+        let cr = cardSurface.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -2)
+        let ct = cardSurface.topAnchor.constraint(equalTo: topAnchor, constant: 3)
+        let cb = cardSurface.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -3)
+        let bl = multiWindowBackPlate.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 4)
+        let br = multiWindowBackPlate.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -2)
+        let bt = multiWindowBackPlate.topAnchor.constraint(equalTo: topAnchor, constant: 5)
+        let bb = multiWindowBackPlate.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -5)
         let iw = iconView.widthAnchor.constraint(equalToConstant: 32)
         let ih = iconView.heightAnchor.constraint(equalToConstant: 32)
         let pw = indicatorPill.widthAnchor.constraint(equalToConstant: 8)
         widthConstraint = w
         heightConstraint = h
-        cardTrailingConstraint = ct
+        cardLeadingConstraint = cl
+        cardTrailingConstraint = cr
+        cardTopConstraint = ct
+        cardBottomConstraint = cb
+        backLeadingConstraint = bl
+        backTrailingConstraint = br
+        backTopConstraint = bt
+        backBottomConstraint = bb
         iconWidthConstraint = iw
         iconHeightConstraint = ih
         pillWidthConstraint = pw
 
         NSLayoutConstraint.activate([
             w, h,
-            multiWindowBackPlate.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 3),
-            multiWindowBackPlate.trailingAnchor.constraint(equalTo: trailingAnchor),
-            multiWindowBackPlate.topAnchor.constraint(equalTo: topAnchor, constant: 2),
-            multiWindowBackPlate.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -2),
-
-            cardSurface.leadingAnchor.constraint(equalTo: leadingAnchor),
-            ct,
-            cardSurface.topAnchor.constraint(equalTo: topAnchor),
-            cardSurface.bottomAnchor.constraint(equalTo: bottomAnchor),
+            bl, br, bt, bb,
+            cl, cr, ct, cb,
 
             iconView.centerXAnchor.constraint(equalTo: cardSurface.centerXAnchor),
             iconView.centerYAnchor.constraint(equalTo: cardSurface.centerYAnchor, constant: 1),
@@ -1374,24 +1434,42 @@ private final class TaskbarAppTileView: NSView {
             badgeLabel.trailingAnchor.constraint(equalTo: badgePill.trailingAnchor, constant: -3),
             badgeLabel.centerYAnchor.constraint(equalTo: badgePill.centerYAnchor)
         ])
-        update(group: group, layout: TaskbarTileLayout(tileWidth: 42, tileHeight: 38, iconSize: 32, spacing: 3, scrollable: false))
+        update(group: group, layout: TaskbarTileLayout(tileWidth: 42, tileHeight: 38, iconSize: 32, spacing: 3, scrollable: false), barHeight: 44)
     }
 
     required init?(coder: NSCoder) { nil }
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+    override func hitTest(_ point: NSPoint) -> NSView? { bounds.contains(convert(point, from: superview)) ? self : nil }
 
-    func update(group: TaskbarAppGroup, layout: TaskbarTileLayout) {
-        if lastRenderedGroup == group && lastRenderedLayout == layout { return }
+    func visualCardRectInWindow() -> CGRect {
+        cardSurface.convert(cardSurface.bounds, to: nil)
+    }
+
+    func update(group: TaskbarAppGroup, layout: TaskbarTileLayout, barHeight: CGFloat) {
+        if lastRenderedGroup == group && lastRenderedLayout == layout && lastRenderedBarHeight == barHeight { return }
         self.group = group
-        let layoutChanged = lastRenderedLayout != layout || lastRenderedGroup?.hasMultipleWindows != group.hasMultipleWindows
+        let layoutChanged = lastRenderedLayout != layout
+            || lastRenderedBarHeight != barHeight
+            || lastRenderedGroup?.hasMultipleWindows != group.hasMultipleWindows
         lastRenderedGroup = group
         lastRenderedLayout = layout
+        lastRenderedBarHeight = barHeight
 
         if layoutChanged {
             let extraWidth: CGFloat = group.hasMultipleWindows ? 3 : 0
-            widthConstraint?.constant = layout.tileWidth + extraWidth
-            heightConstraint?.constant = layout.tileHeight
-            cardTrailingConstraint?.constant = -extraWidth
+            let leftGap = floor(layout.spacing / 2)
+            let rightGap = layout.spacing - leftGap
+            let vInset = max(2, floor((barHeight - layout.tileHeight) / 2))
+            widthConstraint?.constant = layout.tileWidth + layout.spacing + extraWidth
+            heightConstraint?.constant = barHeight
+            cardLeadingConstraint?.constant = leftGap
+            cardTrailingConstraint?.constant = -(rightGap + extraWidth)
+            cardTopConstraint?.constant = vInset
+            cardBottomConstraint?.constant = -vInset
+            backLeadingConstraint?.constant = leftGap + 3
+            backTrailingConstraint?.constant = -rightGap
+            backTopConstraint?.constant = vInset + 2
+            backBottomConstraint?.constant = -(vInset + 2)
             iconWidthConstraint?.constant = layout.iconSize
             iconHeightConstraint?.constant = layout.iconSize
             multiWindowBackPlate.isHidden = !group.hasMultipleWindows
@@ -1478,7 +1556,7 @@ private final class TaskbarAppTileView: NSView {
     }
 
     override func mouseUp(with event: NSEvent) {
-        let inside = bounds.contains(convert(event.locationInWindow, from: nil))
+        let inside = bounds.insetBy(dx: -1, dy: -1).contains(convert(event.locationInWindow, from: nil))
         let reordered = didDragReorder
         pressed = false
         dragStartX = nil
@@ -1497,7 +1575,7 @@ private final class TaskbarAppTileView: NSView {
 
     override func otherMouseUp(with event: NSEvent) {
         guard event.buttonNumber == 2 else { return }
-        guard bounds.contains(convert(event.locationInWindow, from: nil)) else { return }
+        guard bounds.insetBy(dx: -1, dy: -1).contains(convert(event.locationInWindow, from: nil)) else { return }
         onMiddleClick?(group)
     }
 
@@ -1684,8 +1762,8 @@ private final class ShowDesktopSliverView: NSView {
         hairline.translatesAutoresizingMaskIntoConstraints = false
         addSubview(hairline)
         NSLayoutConstraint.activate([
-            widthAnchor.constraint(equalToConstant: 10),
-            hairline.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 2),
+            widthAnchor.constraint(equalToConstant: 14),
+            hairline.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 3),
             hairline.centerYAnchor.constraint(equalTo: centerYAnchor),
             hairline.widthAnchor.constraint(equalToConstant: 1),
             hairline.heightAnchor.constraint(equalToConstant: 18)
@@ -1695,7 +1773,7 @@ private final class ShowDesktopSliverView: NSView {
 
     required init?(coder: NSCoder) { nil }
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
-    override func hitTest(_ point: NSPoint) -> NSView? { bounds.contains(convert(point, from: superview)) ? self : nil }
+    override func hitTest(_ point: NSPoint) -> NSView? { bounds.insetBy(dx: -1, dy: -1).contains(convert(point, from: superview)) ? self : nil }
 
     override func updateTrackingAreas() {
         super.updateTrackingAreas()
@@ -1709,7 +1787,7 @@ private final class ShowDesktopSliverView: NSView {
     override func mouseExited(with event: NSEvent) { hovered = false; updateStyle() }
     override func mouseDown(with event: NSEvent) {}
     override func mouseUp(with event: NSEvent) {
-        if bounds.contains(convert(event.locationInWindow, from: nil)) { onClick?() }
+        if bounds.insetBy(dx: -1, dy: -1).contains(convert(event.locationInWindow, from: nil)) { onClick?() }
     }
 
     private func updateStyle() {

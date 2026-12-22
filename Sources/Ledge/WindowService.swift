@@ -211,6 +211,10 @@ final class WindowService {
                    managedWindowID: UInt64? = nil) {
         queue.async {
             guard self.running else { return }
+            if let eventWindowID, AXAccess.isOwnProcessWindow(windowID: eventWindowID) {
+                self.endDrag()
+                return
+            }
             self.mouseDownCount += 1
             self.readStack()
             var window = managedWindowID.flatMap { self.windows[$0] }

@@ -1,3 +1,4 @@
+import AppKit
 import CoreGraphics
 import Foundation
 import LedgeCore
@@ -74,7 +75,7 @@ final class MouseInputObservation {
                 let underPointer = event.getIntegerValueField(.mouseEventWindowUnderMousePointer)
                 let id = handled > 0 ? handled : underPointer
                 let windowID = id > 0 ? CGWindowID(id) : nil
-                if let windowID, observation.ownWindowIDs.contains(windowID) {
+                if observation.isOwnWindow(windowID: windowID, at: event.location) {
                     return Unmanaged.passUnretained(event)
                 }
                 if let target = observation.managedTarget(at: event.location, windowID: windowID),
@@ -153,6 +154,19 @@ final class MouseInputObservation {
         captured = nil
         suppressUntilMouseUp = false
         targets.removeAll()
+    }
+
+    private func isOwnWindow(windowID: CGWindowID?, at point: CGPoint) -> Bool {
+        if let windowID {
+            if ownWindowIDs.contains(windowID) { return true }
+            // Covers all in-process AppKit windows dynamically (Settings, Onboarding, sheets, NSOpenPanel, popups).
+            if NSApp.windows.contains(where: { $0.windowNumber > 0 && CGWindowID($0.windowNumber) == windowID }) {
+                return true
+            }
+            if AXAccess.isOwnProcessWindow(windowID: windowID) { return true }
+            return false
+        }
+        return AXAccess.isOwnProcessWindow(at: point)
     }
 
     private func managedTarget(at point: CGPoint, windowID: CGWindowID?) -> ControlSnapshot? {

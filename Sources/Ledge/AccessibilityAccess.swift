@@ -5,6 +5,7 @@ import LedgeCore
 enum AXAccess {
     static let enhancedUI = "AXEnhancedUserInterface"
     static let fullScreen = "AXFullScreen"
+    private static let selfPID = ProcessInfo.processInfo.processIdentifier
     private typealias WindowIDFunction = @convention(c) (CFTypeRef, UnsafeMutablePointer<UInt32>) -> Int32
     private static let getWindowID: WindowIDFunction? = {
         guard let symbol = dlsym(UnsafeMutableRawPointer(bitPattern: -2), "_AXUIElementGetWindow") else { return nil }
@@ -17,7 +18,38 @@ enum AXAccess {
         return id
     }
 
+    /// Checks via WindowServer CGWindow metadata whether windowID belongs to this process.
+    /// Never invokes AX APIs, so it is always safe to call from background queues.
+    static func isOwnProcessWindow(windowID: CGWindowID) -> Bool {
+        guard let list = CGWindowListCopyWindowInfo([.optionIncludingWindow], windowID) as? [[String: Any]],
+              let info = list.first,
+              let pid = (info[kCGWindowOwnerPID as String] as? NSNumber)?.int32Value else {
+            return false
+        }
+        return pid == selfPID
+    }
+
+    /// Checks whether the frontmost visible CGWindow at point belongs to this process.
+    /// Prevents calling AXUIElementCopyElementAtPosition on our own NSApplication from a
+    /// background thread (which synchronously triggers MainActor AppKit/SwiftUI hit-testing on macOS 26).
+    static func isOwnProcessWindow(at point: CGPoint) -> Bool {
+        guard let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] else {
+            return false
+        }
+        for info in list {
+            guard let boundsDict = info[kCGWindowBounds as String] as? NSDictionary,
+                  let bounds = CGRect(dictionaryRepresentation: boundsDict),
+                  bounds.contains(point) else { continue }
+            let alpha = (info[kCGWindowAlpha as String] as? NSNumber)?.doubleValue ?? 1.0
+            guard alpha > 0.01 else { continue }
+            guard let pid = (info[kCGWindowOwnerPID as String] as? NSNumber)?.int32Value else { continue }
+            return pid == selfPID
+        }
+        return false
+    }
+
     static func hitWindow(at point: CGPoint) -> (pid: pid_t, window: CGWindowID?)? {
+        guard !isOwnProcessWindow(at: point) else { return nil }
         var element: AXUIElement?
         let system = AXUIElementCreateSystemWide()
         AXUIElementSetMessagingTimeout(system, 0.08)
@@ -41,6 +73,7 @@ enum AXAccess {
     }
 
     static func isDraggableTitlebar(at point: CGPoint, pid: pid_t, expectedWindowID: CGWindowID?) -> Bool {
+        guard pid != selfPID, !isOwnProcessWindow(at: point) else { return false }
         var hit: AXUIElement?
         let system = AXUIElementCreateSystemWide()
         let deadline = CFAbsoluteTimeGetCurrent() + 0.080
