@@ -22,6 +22,7 @@ final class TaskbarController {
     var onOwnWindowIDsChanged: ((Set<CGWindowID>) -> Void)?
     var onLockScreen: (() -> Void)?
     var onHotkeyRecordingChanged: ((Bool) -> Void)?
+    var onOpenOnboarding: (() -> Void)?
     var onQuitApp: (() -> Void)?
 
     private let store: TaskbarStore
@@ -71,6 +72,7 @@ final class TaskbarController {
         }
         settingsWindow.onLockScreenNow = { [weak self] in self?.onLockScreen?() }
         settingsWindow.onHotkeyRecordingChanged = { [weak self] recording in self?.onHotkeyRecordingChanged?(recording) }
+        settingsWindow.onOpenOnboarding = { [weak self] in self?.onOpenOnboarding?() }
     }
 
     var ownWindowIDs: Set<CGWindowID> {
@@ -80,7 +82,7 @@ final class TaskbarController {
         if tooltip.windowNumber > 0 { ids.insert(CGWindowID(tooltip.windowNumber)) }
         if flyout.windowNumber > 0 { ids.insert(CGWindowID(flyout.windowNumber)) }
         if snapPreview.windowNumber > 0 { ids.insert(CGWindowID(snapPreview.windowNumber)) }
-        if startMenu.windowNumber > 0 { ids.insert(CGWindowID(startMenu.windowNumber)) }
+        ids.formUnion(startMenu.ownWindowIDs)
         return ids
     }
 
@@ -602,8 +604,18 @@ final class TaskbarController {
 
     private func popUpAbove(_ menu: NSMenu, anchor: NSView, x: CGFloat) {
         menu.update()
-        let y = anchor.bounds.height + 6 + menu.size.height
-        menu.popUp(positioning: nil, at: NSPoint(x: x, y: y), in: anchor)
+        let menuSize = menu.size
+        guard let win = anchor.window else {
+            let y = anchor.bounds.height + 6 + menuSize.height
+            menu.popUp(positioning: nil, at: NSPoint(x: x, y: y), in: anchor)
+            return
+        }
+        let anchorScreen = win.convertToScreen(anchor.convert(anchor.bounds, to: nil))
+        let screenFrame = (win.screen ?? NSScreen.main)?.visibleFrame ?? CGRect(x: 0, y: 0, width: 1920, height: 1080)
+        let rawX = anchorScreen.minX + x
+        let screenX = min(max(rawX, screenFrame.minX + 8), max(screenFrame.minX + 8, screenFrame.maxX - menuSize.width - 8))
+        let topY = min(anchorScreen.maxY + 8 + menuSize.height, screenFrame.maxY - 8)
+        menu.popUp(positioning: nil, at: NSPoint(x: round(screenX), y: round(topY)), in: nil)
     }
 
     private func makeMenuItem(title: String, action: @escaping () -> Void) -> NSMenuItem {

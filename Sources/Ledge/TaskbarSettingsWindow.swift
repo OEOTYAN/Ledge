@@ -5,6 +5,7 @@ import LedgeCore
 final class TaskbarSettingsWindow: NSWindow, NSWindowDelegate, NSTableViewDataSource, NSTableViewDelegate, NSTextFieldDelegate {
     var onLockScreenNow: (() -> Void)?
     var onHotkeyRecordingChanged: ((Bool) -> Void)?
+    var onOpenOnboarding: (() -> Void)?
 
     private let store: TaskbarStore
     private let tabSelector = NSSegmentedControl(labels: ["外观", "窗口", "锁屏", "固定与权限"], trackingMode: .selectOne, target: nil, action: nil)
@@ -28,6 +29,8 @@ final class TaskbarSettingsWindow: NSWindow, NSWindowDelegate, NSTableViewDataSo
     private let allScreensSwitch = NSSwitch()
     private let constrainVisibleSwitch = NSSwitch()
     private let disableNativeTilingSwitch = NSSwitch()
+    private let dockStatusLabel = NSTextField(labelWithString: "")
+    private let dockRestoreButton = NSButton()
 
     // Tab 3: Lock Screen
     private let lockEnabledSwitch = NSSwitch()
@@ -49,7 +52,7 @@ final class TaskbarSettingsWindow: NSWindow, NSWindowDelegate, NSTableViewDataSo
     init(store: TaskbarStore) {
         self.store = store
         super.init(
-            contentRect: CGRect(x: 0, y: 0, width: 580, height: 470),
+            contentRect: CGRect(x: 0, y: 0, width: 580, height: 496),
             styleMask: [.titled, .closable],
             backing: .buffered,
             defer: false
@@ -92,7 +95,8 @@ final class TaskbarSettingsWindow: NSWindow, NSWindowDelegate, NSTableViewDataSo
         hiddenWindowsSwitch.state = config.showHiddenWindows ? .on : .off
         allScreensSwitch.state = config.showWindowsFromAllScreens ? .on : .off
         constrainVisibleSwitch.state = config.constrainVisibleFrameWindows ? .on : .off
-        disableNativeTilingSwitch.state = Self.isNativeEdgeTilingDisabled() ? .on : .off
+        disableNativeTilingSwitch.state = PermissionHelper.isNativeEdgeTilingDisabled() ? .on : .off
+        refreshDockStatus()
 
         let lock = config.lockScreen
         lockEnabledSwitch.state = lock.enabled ? .on : .off
@@ -113,7 +117,7 @@ final class TaskbarSettingsWindow: NSWindow, NSWindowDelegate, NSTableViewDataSo
     // MARK: - UI Construction (Clean 4-Tab Layout, Zero Scrolling Required)
 
     private func buildUI() {
-        let root = NSView(frame: CGRect(x: 0, y: 0, width: 580, height: 470))
+        let root = NSView(frame: CGRect(x: 0, y: 0, width: 580, height: 496))
 
         tabSelector.selectedSegment = 0
         tabSelector.segmentStyle = .texturedRounded
@@ -245,6 +249,40 @@ final class TaskbarSettingsWindow: NSWindow, NSWindowDelegate, NSTableViewDataSo
         tip.translatesAutoresizingMaskIntoConstraints = false
         tip.widthAnchor.constraint(equalToConstant: contentWidth).isActive = true
         stack.addArrangedSubview(tip)
+
+        let divider = NSBox()
+        divider.boxType = .separator
+        divider.translatesAutoresizingMaskIntoConstraints = false
+        divider.widthAnchor.constraint(equalToConstant: contentWidth).isActive = true
+        stack.addArrangedSubview(divider)
+
+        let dockHeader = NSTextField(labelWithString: "macOS 原生程序坞（Dock）")
+        dockHeader.font = .systemFont(ofSize: 12.5, weight: .semibold)
+        dockStatusLabel.font = .systemFont(ofSize: 12)
+        let dockHeaderRow = NSStackView(views: [dockHeader, NSView(), dockStatusLabel])
+        dockHeaderRow.orientation = .horizontal
+        dockHeaderRow.alignment = .centerY
+        dockHeaderRow.translatesAutoresizingMaskIntoConstraints = false
+        dockHeaderRow.widthAnchor.constraint(equalToConstant: contentWidth).isActive = true
+        stack.addArrangedSubview(dockHeaderRow)
+
+        let dockLeftBtn = NSButton(title: "移到左侧隐藏", target: self, action: #selector(moveDockLeft))
+        dockLeftBtn.bezelStyle = .rounded
+        let dockRightBtn = NSButton(title: "移到右侧隐藏", target: self, action: #selector(moveDockRight))
+        dockRightBtn.bezelStyle = .rounded
+        dockRestoreButton.title = "恢复原状"
+        dockRestoreButton.bezelStyle = .rounded
+        dockRestoreButton.target = self
+        dockRestoreButton.action = #selector(restoreDock)
+        let guideBtn = NSButton(title: "初次使用引导...", target: self, action: #selector(openOnboardingClicked))
+        guideBtn.bezelStyle = .rounded
+
+        let dockActionRow = NSStackView(views: [dockLeftBtn, dockRightBtn, dockRestoreButton, NSView(), guideBtn])
+        dockActionRow.orientation = .horizontal
+        dockActionRow.spacing = 8
+        dockActionRow.translatesAutoresizingMaskIntoConstraints = false
+        dockActionRow.widthAnchor.constraint(equalToConstant: contentWidth).isActive = true
+        stack.addArrangedSubview(dockActionRow)
         return wrapTabStack(stack)
     }
 
@@ -394,6 +432,10 @@ final class TaskbarSettingsWindow: NSWindow, NSWindowDelegate, NSTableViewDataSo
     @objc private func tabChanged() {
         stopRecordingHotkey()
         tabView.selectTabViewItem(at: tabSelector.selectedSegment)
+        if tabSelector.selectedSegment == 1 {
+            disableNativeTilingSwitch.state = PermissionHelper.isNativeEdgeTilingDisabled() ? .on : .off
+            refreshDockStatus()
+        }
         if tabSelector.selectedSegment == 3 {
             refreshPermissionStatus()
             pinnedTable.reloadData()
@@ -429,7 +471,30 @@ final class TaskbarSettingsWindow: NSWindow, NSWindowDelegate, NSTableViewDataSo
     }
 
     @objc private func nativeTilingToggled() {
-        Self.setNativeEdgeTilingDisabled(disableNativeTilingSwitch.state == .on)
+        PermissionHelper.setNativeEdgeTilingDisabled(disableNativeTilingSwitch.state == .on)
+    }
+
+    private func refreshDockStatus() {
+        let snapshot = DockHelper.currentSnapshot()
+        dockStatusLabel.stringValue = snapshot.statusSummary
+        dockStatusLabel.textColor = snapshot.isRecommendedForLedge ? .systemGreen : .systemOrange
+        dockRestoreButton.title = DockHelper.hasSavedBackup ? "恢复原状" : "恢复底部常驻"
+    }
+
+    @objc private func moveDockLeft() {
+        DockHelper.moveToSideAndAutoHide(.left) { [weak self] in self?.refreshDockStatus() }
+    }
+
+    @objc private func moveDockRight() {
+        DockHelper.moveToSideAndAutoHide(.right) { [weak self] in self?.refreshDockStatus() }
+    }
+
+    @objc private func restoreDock() {
+        DockHelper.restoreOriginalOrBottom { [weak self] in self?.refreshDockStatus() }
+    }
+
+    @objc private func openOnboardingClicked() {
+        onOpenOnboarding?()
     }
 
     @objc private func lockSettingChanged() {
@@ -503,7 +568,7 @@ final class TaskbarSettingsWindow: NSWindow, NSWindowDelegate, NSTableViewDataSo
         let axGranted = AXIsProcessTrusted()
         accessibilityStatusLabel.stringValue = axGranted ? "辅助功能：已授权" : "辅助功能：未授权"
         accessibilityStatusLabel.textColor = axGranted ? .systemGreen : .systemOrange
-        let fdaGranted = Self.hasFullDiskAccess()
+        let fdaGranted = PermissionHelper.hasFullDiskAccess()
         fullDiskStatusLabel.stringValue = fdaGranted ? "完全磁盘访问：已授权" : "完全磁盘访问：未授权（推荐开启）"
         fullDiskStatusLabel.textColor = fdaGranted ? .systemGreen : .secondaryLabelColor
     }
@@ -530,41 +595,6 @@ final class TaskbarSettingsWindow: NSWindow, NSWindowDelegate, NSTableViewDataSo
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) { [weak self] in
             self?.refreshPermissionStatus()
         }
-    }
-
-    private static func hasFullDiskAccess() -> Bool {
-        let home = FileManager.default.homeDirectoryForCurrentUser
-        let candidates = [
-            home.appendingPathComponent("Library/Application Support/com.apple.TCC/TCC.db").path,
-            home.appendingPathComponent("Library/Safari/Bookmarks.plist").path,
-            "/Library/Application Support/com.apple.TCC/TCC.db"
-        ]
-        for path in candidates {
-            if FileManager.default.isReadableFile(atPath: path) { return true }
-        }
-        return false
-    }
-
-    private static func isNativeEdgeTilingDisabled() -> Bool {
-        guard let wm = UserDefaults(suiteName: "com.apple.WindowManager") else { return false }
-        let edge = wm.object(forKey: "EnableTilingByEdgeDrag") as? Bool ?? true
-        let top = wm.object(forKey: "EnableTopTilingByEdgeDrag") as? Bool ?? true
-        return !edge && !top
-    }
-
-    private static func setNativeEdgeTilingDisabled(_ disabled: Bool) {
-        let value = disabled ? "false" : "true"
-        for key in ["EnableTilingByEdgeDrag", "EnableTopTilingByEdgeDrag", "EnableTilingOptionAccelerator"] {
-            let p = Process()
-            p.executableURL = URL(fileURLWithPath: "/usr/bin/defaults")
-            p.arguments = ["write", "com.apple.WindowManager", key, "-bool", value]
-            try? p.run()
-            p.waitUntilExit()
-        }
-        let reload = Process()
-        reload.executableURL = URL(fileURLWithPath: "/usr/bin/killall")
-        reload.arguments = ["WindowManager"]
-        try? reload.run()
     }
 
     // MARK: - Pinned Apps Table

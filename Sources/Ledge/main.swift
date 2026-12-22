@@ -9,8 +9,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private let taskbarStore = TaskbarStore()
     private lazy var taskbarController = TaskbarController(store: taskbarStore)
     private lazy var lockScreenController = LockScreenController(store: taskbarStore)
+    private lazy var onboardingWindow = OnboardingWindow(store: taskbarStore)
     private var statusItem: NSStatusItem?
-    private var permissionWindow: NSWindow?
+    private var promptedOnboardingThisSession = false
     private var permissionTimer: Timer?
     private var maintenanceTimer: Timer?
     private var notificationTokens: [NSObjectProtocol] = []
@@ -45,6 +46,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         self.service = service
         configureTaskbar()
+        configureLockScreen()
+        configureOnboarding()
         installNotifications()
         let permissionTimer = Timer(timeInterval: 1, repeats: true) { [weak self] _ in self?.checkPermission() }
         self.permissionTimer = permissionTimer
@@ -65,19 +68,25 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     private func checkPermission() {
         let allowed = AXIsProcessTrusted()
-        guard allowed != trusted || (!allowed && permissionWindow == nil) else { return }
+        guard allowed != trusted || (!allowed && !onboardingWindow.isVisible) else { return }
         trusted = allowed
         configureStatusMenu()
         lockScreenController.setTrusted(allowed)
         if allowed {
-            permissionWindow?.close()
-            permissionWindow = nil
-            NSApp.setActivationPolicy(.accessory)
+            if taskbarStore.configuration.hasCompletedOnboarding {
+                onboardingWindow.dismissAndStop()
+                NSApp.setActivationPolicy(.accessory)
+            } else if !promptedOnboardingThisSession {
+                promptedOnboardingThisSession = true
+                onboardingWindow.present()
+            } else if !onboardingWindow.isVisible {
+                NSApp.setActivationPolicy(.accessory)
+            }
             service?.start(environment: .capture())
             if maintenanceTimer == nil {
                 let timer = Timer(timeInterval: 2, repeats: true) { [weak self] _ in
                     guard let self else { return }
-                    if self.taskbarStore.configuration.showWindowControls {
+                    if !self.lockScreenController.isLocked && self.taskbarStore.configuration.showWindowControls {
                         for panel in self.panels.values { panel.ensurePresentedIfNeeded() }
                     }
                     self.service?.update(environment: .capture())
@@ -93,7 +102,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             mouseObservation.stop()
             for panel in panels.values { panel.hide() }
             taskbarController.hideAll()
-            showPermissionWindow()
+            promptedOnboardingThisSession = true
+            onboardingWindow.present()
         }
     }
 
@@ -106,7 +116,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 guard let self, self.trusted else { return }
                 let application = notification.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication
                 if name == NSWorkspace.activeSpaceDidChangeNotification {
-                    if self.taskbarStore.configuration.showWindowControls {
+                    if !self.lockScreenController.isLocked && self.taskbarStore.configuration.showWindowControls {
                         for panel in self.panels.values { panel.ensurePresentedIfNeeded() }
                     }
                 }
@@ -123,15 +133,57 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     private func installMouseObservation() {
-        mouseObservation.onDown = { [weak self] point, id in self?.service?.mouseDown(at: point, eventWindowID: id) }
-        mouseObservation.onManagedDown = { [weak self] id, point in
-            self?.service?.mouseDown(at: point, managedWindowID: id)
+        mouseObservation.onDown = { [weak self] point, id in
+            guard let self, !self.lockScreenController.isLocked else { return }
+            self.service?.mouseDown(at: point, eventWindowID: id)
         }
-        mouseObservation.onDrag = { [weak self] point in self?.service?.mouseDragged(at: point) }
-        mouseObservation.onUp = { [weak self] point in self?.service?.mouseUp(at: point) }
+        mouseObservation.onManagedDown = { [weak self] id, point in
+            guard let self, !self.lockScreenController.isLocked else { return }
+            self.service?.mouseDown(at: point, managedWindowID: id)
+        }
+        mouseObservation.onDrag = { [weak self] point in
+            guard let self, !self.lockScreenController.isLocked else { return }
+            self.service?.mouseDragged(at: point)
+        }
+        mouseObservation.onUp = { [weak self] point in
+            guard let self, !self.lockScreenController.isLocked else { return }
+            self.service?.mouseUp(at: point)
+        }
         mouseObservation.onCancel = { [weak self] in self?.service?.cancelDrag() }
-        mouseObservation.onContextClick = { [weak self] in self?.service?.requestStackRefresh() }
+        mouseObservation.onContextClick = { [weak self] in
+            guard let self, !self.lockScreenController.isLocked else { return }
+            self.service?.requestStackRefresh()
+        }
         service?.inputObservationReady(mouseObservation.start())
+    }
+
+    private func configureLockScreen() {
+        lockScreenController.onStateChanged = { [weak self] phase in
+            guard let self else { return }
+            if phase != .unlocked {
+                self.service?.cancelDrag()
+                for panel in self.panels.values { panel.hide() }
+                self.taskbarController.hideAll()
+                self.updateOwnWindowIDs()
+            } else {
+                if let snapshot = self.lastSnapshot {
+                    self.apply(snapshot)
+                }
+                self.service?.update(environment: .capture(), force: true)
+            }
+        }
+    }
+
+    private func configureOnboarding() {
+        onboardingWindow.onOpenSettings = { [weak self] in
+            self?.taskbarController.openSettings()
+        }
+        onboardingWindow.onComplete = { [weak self] in
+            guard let self else { return }
+            if self.trusted, let snapshot = self.lastSnapshot {
+                self.apply(snapshot)
+            }
+        }
     }
 
     private func configureTaskbar() {
@@ -182,6 +234,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         taskbarController.onHotkeyRecordingChanged = { [weak self] recording in
             self?.lockScreenController.isRecordingHotkey = recording
         }
+        taskbarController.onOpenOnboarding = { [weak self] in
+            self?.openOnboarding()
+        }
         taskbarController.onQuitApp = { [weak self] in
             self?.quit()
         }
@@ -192,6 +247,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         for panel in panels.values where panel.windowNumber > 0 {
             ids.insert(CGWindowID(panel.windowNumber))
         }
+        ids.formUnion(lockScreenController.ownWindowIDs)
         mouseObservation.updateOwnWindowIDs(ids)
     }
 
@@ -199,6 +255,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var lastSnapshot: ServiceSnapshot?
 
     private func applyDragFrame(windowID: UInt64, frame: CGRect, snap: WindowSnapTarget?) {
+        guard !lockScreenController.isLocked else { return }
         taskbarController.updateSnapPreview(snap, displays: lastDisplays)
         guard taskbarStore.configuration.showWindowControls else { return }
         guard let panel = panels[windowID] else { return }
@@ -216,6 +273,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         lastSnapshot = snapshot
         lastDisplays = snapshot.displays
         mouseObservation.update(snapshot)
+        if lockScreenController.isLocked {
+            for panel in panels.values { panel.hide() }
+            taskbarController.hideAll()
+            updateOwnWindowIDs()
+            return
+        }
         let showControls = taskbarStore.configuration.showWindowControls
         let active = Set(snapshot.windows.map(\.id))
         for id in panels.keys.filter({ !active.contains($0) }) {
@@ -285,6 +348,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let permItem = NSMenuItem(title: "申请系统权限 / 打开完全磁盘访问...", action: #selector(requestAllPermissions), keyEquivalent: "")
         permItem.target = self
         menu.addItem(permItem)
+        let onboardingItem = NSMenuItem(title: "初次使用引导 / 调整系统程序坞...", action: #selector(openOnboarding), keyEquivalent: "")
+        onboardingItem.target = self
+        menu.addItem(onboardingItem)
         let desktopItem = NSMenuItem(title: "显示桌面", action: #selector(toggleDesktop), keyEquivalent: "")
         desktopItem.target = self
         menu.addItem(desktopItem)
@@ -293,36 +359,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         quit.target = self
         menu.addItem(quit)
         statusItem?.menu = menu
-    }
-
-    private func showPermissionWindow() {
-        guard permissionWindow == nil else { return }
-        NSApp.setActivationPolicy(.regular)
-        let window = NSWindow(contentRect: CGRect(x: 0, y: 0, width: 390, height: 180),
-                              styleMask: [.titled, .closable], backing: .buffered, defer: false)
-        window.title = "Ledge"
-        window.isReleasedWhenClosed = false
-        let title = NSTextField(labelWithString: "需要辅助功能权限")
-        title.font = .systemFont(ofSize: 19, weight: .semibold)
-        let description = NSTextField(wrappingLabelWithString: "允许 Ledge 读取窗口位置，并提供任务栏与窗口控制功能。")
-        description.font = .systemFont(ofSize: 13)
-        let settings = NSButton(title: "打开设置", target: self, action: #selector(openAccessibility))
-        settings.bezelStyle = .rounded
-        let stack = NSStackView(views: [title, description, settings])
-        stack.orientation = .vertical
-        stack.alignment = .leading
-        stack.spacing = 16
-        stack.translatesAutoresizingMaskIntoConstraints = false
-        window.contentView?.addSubview(stack)
-        if let view = window.contentView {
-            NSLayoutConstraint.activate([stack.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 24),
-                                         stack.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -24),
-                                         stack.centerYAnchor.constraint(equalTo: view.centerYAnchor)])
-        }
-        permissionWindow = window
-        window.center()
-        window.makeKeyAndOrderFront(nil)
-        NSApp.activate(ignoringOtherApps: true)
     }
 
     @objc private func openAccessibility() {
@@ -348,6 +384,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     @objc private func requestAllPermissions() {
         PermissionHelper.requestCommonPermissions()
+    }
+
+    @objc private func openOnboarding() {
+        onboardingWindow.present()
     }
 
     @objc private func toggleDesktop() {

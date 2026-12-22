@@ -353,6 +353,129 @@ enum PermissionHelper {
             }
         }
     }
+
+    static func hasFullDiskAccess() -> Bool {
+        let home = FileManager.default.homeDirectoryForCurrentUser
+        let candidates = [
+            home.appendingPathComponent("Library/Application Support/com.apple.TCC/TCC.db").path,
+            home.appendingPathComponent("Library/Safari/Bookmarks.plist").path,
+            "/Library/Application Support/com.apple.TCC/TCC.db"
+        ]
+        for path in candidates {
+            if FileManager.default.isReadableFile(atPath: path) { return true }
+        }
+        return false
+    }
+
+    static func isNativeEdgeTilingDisabled() -> Bool {
+        let domain = "com.apple.WindowManager" as CFString
+        CFPreferencesAppSynchronize(domain)
+        let edge = (CFPreferencesCopyAppValue("EnableTilingByEdgeDrag" as CFString, domain) as? Bool) ?? true
+        let top = (CFPreferencesCopyAppValue("EnableTopTilingByEdgeDrag" as CFString, domain) as? Bool) ?? true
+        return !edge && !top
+    }
+
+    static func setNativeEdgeTilingDisabled(_ disabled: Bool, completion: (() -> Void)? = nil) {
+        let value = disabled ? "false" : "true"
+        DispatchQueue.global(qos: .userInitiated).async {
+            for key in ["EnableTilingByEdgeDrag", "EnableTopTilingByEdgeDrag", "EnableTilingOptionAccelerator"] {
+                let p = Process()
+                p.executableURL = URL(fileURLWithPath: "/usr/bin/defaults")
+                p.arguments = ["write", "com.apple.WindowManager", key, "-bool", value]
+                try? p.run()
+                p.waitUntilExit()
+            }
+            let reload = Process()
+            reload.executableURL = URL(fileURLWithPath: "/usr/bin/killall")
+            reload.arguments = ["WindowManager"]
+            try? reload.run()
+            reload.waitUntilExit()
+            if let completion {
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) { completion() }
+            }
+        }
+    }
+}
+
+enum DockHelper {
+    private static let dockDomain = "com.apple.dock" as CFString
+    private static let backupSavedKey = "ledge.dock.backup.saved"
+    private static let backupOrientationKey = "ledge.dock.backup.orientation"
+    private static let backupAutohideKey = "ledge.dock.backup.autohide"
+
+    static func currentSnapshot() -> DockSnapshot {
+        CFPreferencesAppSynchronize(dockDomain)
+        let orientationRaw = CFPreferencesCopyAppValue("orientation" as CFString, dockDomain) as? String
+        let autohideVal = CFPreferencesCopyAppValue("autohide" as CFString, dockDomain)
+        let autohide: Bool
+        if let b = autohideVal as? Bool {
+            autohide = b
+        } else if let n = autohideVal as? NSNumber {
+            autohide = n.boolValue
+        } else {
+            autohide = false
+        }
+        return DockSnapshot(orientation: DockOrientation(defaultsValue: orientationRaw), autohide: autohide)
+    }
+
+    static var hasSavedBackup: Bool {
+        UserDefaults.standard.bool(forKey: backupSavedKey)
+    }
+
+    static func moveToSideAndAutoHide(_ side: DockOrientation, completion: (() -> Void)? = nil) {
+        let targetSide: DockOrientation = (side == .right) ? .right : .left
+        saveBackupIfNeeded()
+        apply(orientation: targetSide, autohide: true, completion: completion)
+    }
+
+    static func restoreOriginalOrBottom(completion: (() -> Void)? = nil) {
+        let defaults = UserDefaults.standard
+        let orientation: DockOrientation
+        let autohide: Bool
+        if defaults.bool(forKey: backupSavedKey) {
+            orientation = DockOrientation(defaultsValue: defaults.string(forKey: backupOrientationKey))
+            autohide = defaults.bool(forKey: backupAutohideKey)
+        } else {
+            orientation = .bottom
+            autohide = false
+        }
+        apply(orientation: orientation, autohide: autohide, completion: completion)
+    }
+
+    private static func saveBackupIfNeeded() {
+        let defaults = UserDefaults.standard
+        guard !defaults.bool(forKey: backupSavedKey) else { return }
+        let current = currentSnapshot()
+        defaults.set(current.orientation.rawValue, forKey: backupOrientationKey)
+        defaults.set(current.autohide, forKey: backupAutohideKey)
+        defaults.set(true, forKey: backupSavedKey)
+    }
+
+    private static func apply(orientation: DockOrientation, autohide: Bool, completion: (() -> Void)?) {
+        DispatchQueue.global(qos: .userInitiated).async {
+            let p1 = Process()
+            p1.executableURL = URL(fileURLWithPath: "/usr/bin/defaults")
+            p1.arguments = ["write", "com.apple.dock", "orientation", "-string", orientation.rawValue]
+            try? p1.run()
+            p1.waitUntilExit()
+
+            let p2 = Process()
+            p2.executableURL = URL(fileURLWithPath: "/usr/bin/defaults")
+            p2.arguments = ["write", "com.apple.dock", "autohide", "-bool", autohide ? "true" : "false"]
+            try? p2.run()
+            p2.waitUntilExit()
+
+            let reload = Process()
+            reload.executableURL = URL(fileURLWithPath: "/usr/bin/killall")
+            reload.arguments = ["Dock"]
+            try? reload.run()
+            reload.waitUntilExit()
+
+            if let completion {
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) { completion() }
+            }
+        }
+    }
 }
 
 final class TaskbarStore {
@@ -482,6 +605,7 @@ final class TaskbarStore {
         }
         config.startPinnedApps = defaultInstalledStartPins()
         config.blacklistedBundleIDs = []
+        config.hasCompletedOnboarding = false
         return config
     }
 

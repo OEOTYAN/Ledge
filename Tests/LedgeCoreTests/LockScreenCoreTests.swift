@@ -41,7 +41,28 @@ final class LockScreenCoreTests: XCTestCase {
         XCTAssertTrue(sm.beginAuthentication())
         XCTAssertTrue(sm.isCoveringScreen)
         XCTAssertFalse(sm.shouldBlockInput)
+        XCTAssertTrue(sm.shouldFilterKeys)
         XCTAssertEqual(sm.decideKeyDown(keyCode: 0, rawModifiers: 0, configuration: config), .passThrough)
+        // Paste and IME toggle (Ctrl+Space) pass through for password entry
+        XCTAssertEqual(sm.decideKeyDown(keyCode: 9, rawModifiers: LockScreenHotkey.commandFlag, configuration: config), .passThrough)
+        XCTAssertEqual(sm.decideKeyDown(keyCode: 49, rawModifiers: LockScreenHotkey.controlFlag, configuration: config), .passThrough)
+        // App-switching / Spotlight / Mission Control shortcuts remain blocked during authentication
+        XCTAssertEqual(sm.decideKeyDown(keyCode: 48, rawModifiers: LockScreenHotkey.commandFlag, configuration: config), .block)
+        XCTAssertEqual(sm.decideKeyDown(keyCode: 49, rawModifiers: LockScreenHotkey.commandFlag, configuration: config), .block)
+        XCTAssertEqual(sm.decideKeyDown(keyCode: 12, rawModifiers: LockScreenHotkey.commandFlag, configuration: config), .block)
+        XCTAssertEqual(sm.decideKeyDown(keyCode: 126, rawModifiers: LockScreenHotkey.controlFlag, configuration: config), .block)
+        XCTAssertEqual(sm.decideKeyDown(keyCode: 160, rawModifiers: 0, configuration: config), .block)
+        // Esc cleanly cancels sign-in back to the lock curtain
+        XCTAssertEqual(sm.decideKeyDown(keyCode: 53, rawModifiers: 0, configuration: config), .cancelAuthentication)
+        // Emergency escapes always pass through
+        XCTAssertEqual(
+            sm.decideKeyDown(keyCode: 53, rawModifiers: LockScreenHotkey.commandFlag | LockScreenHotkey.optionFlag, configuration: config),
+            .passThrough
+        )
+        XCTAssertEqual(
+            sm.decideKeyDown(keyCode: 12, rawModifiers: LockScreenHotkey.controlFlag | LockScreenHotkey.commandFlag, configuration: config),
+            .passThrough
+        )
         // Pressing the lock hotkey again while authenticating re-triggers unlock instead of deadlocking
         XCTAssertEqual(
             sm.decideKeyDown(keyCode: 37, rawModifiers: LockScreenHotkey.commandFlag | LockScreenHotkey.shiftFlag, configuration: config),

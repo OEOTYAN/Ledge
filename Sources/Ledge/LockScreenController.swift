@@ -2,8 +2,16 @@ import AppKit
 import CoreGraphics
 import IOKit.pwr_mgt
 import LocalAuthentication
+import LocalAuthenticationEmbeddedUI
+import OpenDirectory
 import QuartzCore
 import LedgeCore
+
+private enum PasswordVerificationResult {
+    case valid
+    case invalid
+    case unavailable
+}
 
 final class LockScreenController {
     private let store: TaskbarStore
@@ -18,12 +26,24 @@ final class LockScreenController {
     private var clockTimer: Timer?
     private var trusted = false
     private var lockedAt: CFTimeInterval = 0
-    private var activeAuthContext: LAContext?
+    private var authEnteredAt: CFTimeInterval = 0
+    private var bioAuthContext: LAContext?
+    private var fallbackAuthContext: LAContext?
+    private var verifyingPassword = false
+    private weak var previouslyActiveApp: NSRunningApplication?
     var isRecordingHotkey = false
     var onStateChanged: ((LockScreenPhase) -> Void)?
 
     var phase: LockScreenPhase { stateMachine.phase }
     var isLocked: Bool { stateMachine.isCoveringScreen }
+
+    var ownWindowIDs: Set<CGWindowID> {
+        var ids = Set<CGWindowID>()
+        for win in windows where win.windowNumber > 0 {
+            ids.insert(CGWindowID(win.windowNumber))
+        }
+        return ids
+    }
 
     init(store: TaskbarStore) {
         self.store = store
@@ -44,13 +64,13 @@ final class LockScreenController {
     func configurationChanged() {
         refreshHotkeyTap()
         if stateMachine.isCoveringScreen {
-            rebuildOverlayWindows()
+            rebuildOverlayWindows(preserveAuthState: stateMachine.phase == .authenticating)
         }
     }
 
     func screensChanged() {
         guard stateMachine.isCoveringScreen else { return }
-        rebuildOverlayWindows()
+        rebuildOverlayWindows(preserveAuthState: stateMachine.phase == .authenticating)
     }
 
     func stop() {
@@ -61,23 +81,23 @@ final class LockScreenController {
     func lock() {
         guard stateMachine.lock() else { return }
         lockedAt = CACurrentMediaTime()
+        if let front = NSWorkspace.shared.frontmostApplication,
+           front.processIdentifier != ProcessInfo.processInfo.processIdentifier {
+            previouslyActiveApp = front
+        } else {
+            previouslyActiveApp = nil
+        }
+        // Notify delegate BEFORE showing overlay so taskbar & window controls hide immediately.
         onStateChanged?(stateMachine.phase)
         acquireSleepAssertionIfNeeded()
-        rebuildOverlayWindows(animated: true)
+        rebuildOverlayWindows(animated: true, preserveAuthState: false)
         startClockTimer()
         startInputBlockTap()
     }
 
     func requestUnlock() {
         guard stateMachine.isCoveringScreen else { return }
-        guard CACurrentMediaTime() - lockedAt >= 0.35 else { return }
-
-        // If an earlier LAContext prompt was hidden or lost focus, cancel it and re-present cleanly.
-        if stateMachine.phase == .authenticating {
-            activeAuthContext?.invalidate()
-            activeAuthContext = nil
-            stateMachine.authenticationCancelled()
-        }
+        guard CACurrentMediaTime() - lockedAt >= 0.30 else { return }
 
         let config = store.configuration.lockScreen
         guard config.requireAuthentication else {
@@ -85,46 +105,213 @@ final class LockScreenController {
             return
         }
 
+        if stateMachine.phase == .authenticating {
+            refocusSignIn()
+            return
+        }
+
+        guard stateMachine.beginAuthentication() else { return }
+        authEnteredAt = CACurrentMediaTime()
+        verifyingPassword = false
+        onStateChanged?(stateMachine.phase)
+
+        for win in windows {
+            win.setSignInMode(true, animated: true)
+            win.orderFrontRegardless()
+        }
+        focusPrimarySignIn()
+        startInlineBiometricAuth()
+    }
+
+    func refocusSignIn() {
+        guard stateMachine.phase == .authenticating else { return }
+        for win in windows {
+            win.orderFrontRegardless()
+        }
+        focusPrimarySignIn()
+        if bioAuthContext == nil {
+            startInlineBiometricAuth()
+        }
+    }
+
+    func cancelAuthentication() {
+        guard stateMachine.phase == .authenticating else { return }
+        cancelBiometricAuth()
+        fallbackAuthContext?.invalidate()
+        fallbackAuthContext = nil
+        verifyingPassword = false
+        stateMachine.authenticationCancelled()
+        for win in windows {
+            win.allowsKeyFocus = false
+            win.setSignInMode(false, animated: true)
+            win.orderFrontRegardless()
+        }
+        if let prev = previouslyActiveApp, !prev.isTerminated {
+            prev.activate(options: [])
+        }
+        onStateChanged?(stateMachine.phase)
+    }
+
+    func unlockNow() {
+        guard stateMachine.isCoveringScreen else { return }
+        cancelBiometricAuth()
+        fallbackAuthContext?.invalidate()
+        fallbackAuthContext = nil
+        verifyingPassword = false
+        stateMachine.forceUnlock()
+        finishUnlock()
+    }
+
+    private func focusPrimarySignIn() {
+        guard let primary = windows.first(where: { $0.isPrimary }) ?? windows.first else { return }
+        primary.allowsKeyFocus = true
+        NSApp.activate(ignoringOtherApps: true)
+        primary.makeKeyAndOrderFront(nil)
+        primary.focusPasswordField()
+    }
+
+    private func handlePasswordSubmission(_ password: String) {
+        guard stateMachine.phase == .authenticating else { return }
+        guard !verifyingPassword else { return }
+        // Prevent the Return/Enter key that woke the sign-in screen from immediately failing with an empty password.
+        if password.isEmpty && (CACurrentMediaTime() - authEnteredAt < 0.35) {
+            return
+        }
+        guard !password.isEmpty else {
+            primaryWindow?.showPasswordError("请输入系统登录密码")
+            return
+        }
+
+        verifyingPassword = true
+        primaryWindow?.setVerifying(true)
+        Self.verifySystemPassword(password) { [weak self] result in
+            DispatchQueue.main.async {
+                guard let self, self.stateMachine.phase == .authenticating else { return }
+                self.verifyingPassword = false
+                self.primaryWindow?.setVerifying(false)
+                switch result {
+                case .valid:
+                    self.cancelBiometricAuth()
+                    self.stateMachine.authenticationSucceeded()
+                    self.finishUnlock()
+                case .invalid:
+                    self.primaryWindow?.showPasswordError("密码不正确，请重试")
+                    self.focusPrimarySignIn()
+                case .unavailable:
+                    self.runFallbackSystemAuthentication()
+                }
+            }
+        }
+    }
+
+    // MARK: - Inline Touch ID / Apple Watch (LocalAuthenticationEmbeddedUI)
+
+    private func startInlineBiometricAuth() {
+        cancelBiometricAuth()
+        guard stateMachine.phase == .authenticating, let primary = primaryWindow else { return }
+
+        let context = LAContext()
+        var err: NSError?
+        let policy: LAPolicy
+        if context.canEvaluatePolicy(.deviceOwnerAuthenticationWithBiometricsOrWatch, error: &err) {
+            policy = .deviceOwnerAuthenticationWithBiometricsOrWatch
+        } else if context.canEvaluatePolicy(.deviceOwnerAuthenticationWithBiometrics, error: &err) {
+            policy = .deviceOwnerAuthenticationWithBiometrics
+        } else {
+            primary.configureBiometricView(context: nil, biometryType: context.biometryType, retryVisible: false)
+            return
+        }
+
+        bioAuthContext = context
+        primary.configureBiometricView(context: context, biometryType: context.biometryType, retryVisible: false)
+        primary.contentView?.layoutSubtreeIfNeeded()
+
+        // Evaluate on the next RunLoop tick so LAAuthenticationView is attached & laid out in the window server first.
+        DispatchQueue.main.async { [weak self] in
+            guard let self, self.bioAuthContext === context, self.stateMachine.phase == .authenticating else { return }
+            context.evaluatePolicy(policy, localizedReason: "解锁 Ledge 锁屏") { [weak self] success, _ in
+                DispatchQueue.main.async {
+                    guard let self else { return }
+                    guard self.bioAuthContext === context else { return }
+                    self.bioAuthContext = nil
+                    guard self.stateMachine.phase == .authenticating else { return }
+                    if success {
+                        self.stateMachine.authenticationSucceeded()
+                        self.finishUnlock()
+                    } else {
+                        self.primaryWindow?.configureBiometricView(
+                            context: nil,
+                            biometryType: context.biometryType,
+                            retryVisible: true
+                        )
+                        self.focusPrimarySignIn()
+                    }
+                }
+            }
+        }
+    }
+
+    private func cancelBiometricAuth() {
+        bioAuthContext?.invalidate()
+        bioAuthContext = nil
+    }
+
+    /// Safety net only when OpenDirectory cannot locate the user record at all.
+    private func runFallbackSystemAuthentication() {
+        fallbackAuthContext?.invalidate()
         let context = LAContext()
         var authError: NSError?
         guard context.canEvaluatePolicy(.deviceOwnerAuthentication, error: &authError) else {
             unlockNow()
             return
         }
-
-        guard stateMachine.beginAuthentication() else { return }
-        activeAuthContext = context
-        onStateChanged?(stateMachine.phase)
-        setInputBlockTapEnabled(false)
-        updateWindowsAuthStatus(authenticating: true)
-        setOverlayLevelForAuthentication(true)
-
+        fallbackAuthContext = context
         context.evaluatePolicy(.deviceOwnerAuthentication, localizedReason: "解锁 Ledge 锁屏") { [weak self] success, _ in
             DispatchQueue.main.async {
-                guard let self else { return }
-                guard self.activeAuthContext === context else { return }
-                self.activeAuthContext = nil
+                guard let self, self.fallbackAuthContext === context else { return }
+                self.fallbackAuthContext = nil
+                guard self.stateMachine.phase == .authenticating else { return }
                 if success {
                     self.stateMachine.authenticationSucceeded()
                     self.finishUnlock()
                 } else {
-                    self.stateMachine.authenticationCancelled()
-                    self.onStateChanged?(self.stateMachine.phase)
-                    self.updateWindowsAuthStatus(authenticating: false)
-                    self.setOverlayLevelForAuthentication(false)
-                    self.setInputBlockTapEnabled(true)
-                    for window in self.windows { window.orderFrontRegardless() }
+                    self.focusPrimarySignIn()
                 }
             }
         }
     }
 
-    func unlockNow() {
-        guard stateMachine.isCoveringScreen else { return }
-        activeAuthContext?.invalidate()
-        activeAuthContext = nil
-        stateMachine.forceUnlock()
-        finishUnlock()
+    private static func verifySystemPassword(_ password: String, completion: @escaping (PasswordVerificationResult) -> Void) {
+        DispatchQueue.global(qos: .userInitiated).async {
+            let username = NSUserName()
+            let session = ODSession.default()
+            let nodeTypes: [ODNodeType] = [
+                ODNodeType(kODNodeTypeAuthentication),
+                ODNodeType(kODNodeTypeLocalNodes)
+            ]
+            var foundRecord: ODRecord?
+            for type in nodeTypes {
+                if let node = try? ODNode(session: session, type: type),
+                   let record = try? node.record(withRecordType: kODRecordTypeUsers, name: username, attributes: nil) {
+                    foundRecord = record
+                    break
+                }
+            }
+            guard let record = foundRecord else {
+                completion(.unavailable)
+                return
+            }
+            do {
+                try record.verifyPassword(password)
+                completion(.valid)
+            } catch {
+                completion(.invalid)
+            }
+        }
+    }
+
+    private var primaryWindow: LockScreenWindow? {
+        windows.first(where: { $0.isPrimary }) ?? windows.first
     }
 
     private func finishUnlock() {
@@ -133,18 +320,26 @@ final class LockScreenController {
         releaseSleepAssertion()
         let toClose = windows
         windows.removeAll()
+        let restoreApp = previouslyActiveApp
+        previouslyActiveApp = nil
+        for w in toClose {
+            w.allowsKeyFocus = false
+        }
         NSAnimationContext.runAnimationGroup({ ctx in
             ctx.duration = 0.16
             for w in toClose { w.animator().alphaValue = 0 }
         }, completionHandler: {
             for w in toClose { w.orderOut(nil); w.close() }
         })
+        if let restoreApp, !restoreApp.isTerminated {
+            restoreApp.activate(options: [])
+        }
         onStateChanged?(stateMachine.phase)
     }
 
     // MARK: - Overlay Windows
 
-    private func rebuildOverlayWindows(animated: Bool = false) {
+    private func rebuildOverlayWindows(animated: Bool = false, preserveAuthState: Bool = false) {
         let oldWindows = windows
         windows.removeAll()
 
@@ -155,6 +350,7 @@ final class LockScreenController {
             return
         }
         let primaryScreen = screens.first
+        let avatarImage = Self.loadCurrentUserAvatar()
 
         for screen in screens {
             let isPrimary = (screen == primaryScreen)
@@ -162,9 +358,17 @@ final class LockScreenController {
                 screen: screen,
                 isPrimary: isPrimary,
                 lockConfig: config.lockScreen,
-                showSeconds: config.showClockSeconds
+                showSeconds: config.showClockSeconds,
+                avatarImage: isPrimary ? avatarImage : nil
             )
             win.onUnlockRequested = { [weak self] in self?.requestUnlock() }
+            win.onSubmitPassword = { [weak self] pwd in self?.handlePasswordSubmission(pwd) }
+            win.onCancelSignIn = { [weak self] in self?.cancelAuthentication() }
+            win.onRetryBiometric = { [weak self] in self?.startInlineBiometricAuth() }
+            win.onBackgroundClickDuringAuth = { [weak self] in self?.focusPrimarySignIn() }
+            if preserveAuthState {
+                win.setSignInMode(true, animated: false)
+            }
             if animated {
                 win.alphaValue = 0
                 win.orderFrontRegardless()
@@ -183,19 +387,27 @@ final class LockScreenController {
             old.orderOut(nil)
             old.close()
         }
-    }
 
-    private func updateWindowsAuthStatus(authenticating: Bool) {
-        for win in windows { win.setAuthenticating(authenticating) }
-    }
-
-    private func setOverlayLevelForAuthentication(_ authenticating: Bool) {
-        let targetLevel: NSWindow.Level = authenticating
-            ? .floating
-            : NSWindow.Level(rawValue: NSWindow.Level.statusBar.rawValue + 10)
-        for win in windows {
-            win.level = targetLevel
+        if preserveAuthState {
+            focusPrimarySignIn()
+            startInlineBiometricAuth()
         }
+    }
+
+    private static func loadCurrentUserAvatar() -> NSImage? {
+        let session = ODSession.default()
+        guard let node = try? ODNode(session: session, type: ODNodeType(kODNodeTypeLocalNodes)),
+              let record = try? node.record(
+                  withRecordType: kODRecordTypeUsers,
+                  name: NSUserName(),
+                  attributes: [kODAttributeTypeJPEGPhoto]
+              ),
+              let values = try? record.values(forAttribute: kODAttributeTypeJPEGPhoto),
+              let photoData = values.first as? Data,
+              let image = NSImage(data: photoData) else {
+            return nil
+        }
+        return image
     }
 
     private func startClockTimer() {
@@ -262,6 +474,10 @@ final class LockScreenController {
             guard type == .keyDown, !controller.isRecordingHotkey else {
                 return Unmanaged.passUnretained(event)
             }
+            // While covering screen, blockTap owns key filtering so we never double-trigger.
+            if controller.stateMachine.isCoveringScreen && controller.blockTap != nil {
+                return Unmanaged.passUnretained(event)
+            }
             let keyCode = UInt16(event.getIntegerValueField(.keyboardEventKeycode))
             let rawFlags = event.flags.rawValue
             let decision = controller.stateMachine.decideKeyDown(
@@ -279,6 +495,9 @@ final class LockScreenController {
                 return nil
             case .triggerUnlock:
                 DispatchQueue.main.async { controller.requestUnlock() }
+                return nil
+            case .cancelAuthentication:
+                DispatchQueue.main.async { controller.cancelAuthentication() }
                 return nil
             }
         }
@@ -303,11 +522,11 @@ final class LockScreenController {
         hotkeyTap = nil
     }
 
-    // MARK: - Active Input Blocking Tap (Created only while locked)
+    // MARK: - Active Input Blocking & Shortcut Filtering Tap (Active across .locked and .authenticating)
 
     private func startInputBlockTap() {
         guard blockTap == nil else {
-            setInputBlockTapEnabled(true)
+            if let blockTap { CGEvent.tapEnable(tap: blockTap, enable: true) }
             return
         }
         let blockedTypes: [CGEventType] = [
@@ -322,40 +541,56 @@ final class LockScreenController {
             guard let context else { return Unmanaged.passUnretained(event) }
             let controller = Unmanaged<LockScreenController>.fromOpaque(context).takeUnretainedValue()
             if type == .tapDisabledByTimeout || type == .tapDisabledByUserInput {
-                if let tap = controller.blockTap, controller.stateMachine.shouldBlockInput {
+                if let tap = controller.blockTap, controller.stateMachine.isCoveringScreen {
                     CGEvent.tapEnable(tap: tap, enable: true)
                 }
                 return Unmanaged.passUnretained(event)
             }
-            guard controller.stateMachine.shouldBlockInput else {
+            let phase = controller.stateMachine.phase
+            guard phase != .unlocked else {
                 return Unmanaged.passUnretained(event)
             }
+
             if type == .keyDown {
                 let keyCode = UInt16(event.getIntegerValueField(.keyboardEventKeycode))
                 let rawFlags = event.flags.rawValue
-                // Always allow macOS system Force Quit (Cmd+Opt+Esc) and System Lock (Ctrl+Cmd+Q)
-                let relevant = rawFlags & LockScreenHotkey.relevantMask
-                if keyCode == 53 && relevant == (LockScreenHotkey.commandFlag | LockScreenHotkey.optionFlag) {
-                    return Unmanaged.passUnretained(event)
-                }
-                if keyCode == 12 && relevant == (LockScreenHotkey.controlFlag | LockScreenHotkey.commandFlag) {
-                    return Unmanaged.passUnretained(event)
-                }
                 let decision = controller.stateMachine.decideKeyDown(
                     keyCode: keyCode,
                     rawModifiers: rawFlags,
                     configuration: controller.store.configuration.lockScreen
                 )
-                if decision == .triggerUnlock {
+                switch decision {
+                case .passThrough:
+                    return Unmanaged.passUnretained(event)
+                case .block:
+                    return nil
+                case .triggerLock:
+                    return nil
+                case .triggerUnlock:
+                    DispatchQueue.main.async { controller.requestUnlock() }
+                    return nil
+                case .cancelAuthentication:
+                    DispatchQueue.main.async { controller.cancelAuthentication() }
+                    return nil
+                }
+            }
+
+            if phase == .locked {
+                if type == .leftMouseUp {
                     DispatchQueue.main.async { controller.requestUnlock() }
                 }
                 return nil
             }
-            if type == .leftMouseUp {
-                DispatchQueue.main.async { controller.requestUnlock() }
+
+            // phase == .authenticating:
+            // Allow left mouse clicks & keyUp/flagsChanged so our .screenSaver-level sign-in UI works smoothly,
+            // while blocking stray right-click/other-mouse/scroll events.
+            switch type {
+            case .keyUp, .flagsChanged, .leftMouseDown, .leftMouseUp, .leftMouseDragged:
+                return Unmanaged.passUnretained(event)
+            default:
                 return nil
             }
-            return nil
         }
         guard let tap = CGEvent.tapCreate(
             tap: .cgAnnotatedSessionEventTap,
@@ -371,44 +606,47 @@ final class LockScreenController {
         CGEvent.tapEnable(tap: tap, enable: true)
     }
 
-    private func setInputBlockTapEnabled(_ enabled: Bool) {
-        if let blockTap { CGEvent.tapEnable(tap: blockTap, enable: enabled) }
-    }
-
     private func stopInputBlockTap() {
         if let blockSource { CFRunLoopRemoveSource(CFRunLoopGetMain(), blockSource, .commonModes) }
         if let blockTap { CFMachPortInvalidate(blockTap) }
         blockSource = nil
         blockTap = nil
     }
-
-    private func isPointInUnlockTrigger(_ cgPoint: CGPoint) -> Bool {
-        guard let primaryBounds = NSScreen.screens.first.map({
-            CGDisplayBounds(($0.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber)?.uint32Value ?? CGMainDisplayID())
-        }) else { return true }
-        // Convert CG top-left global coordinate to Cocoa bottom-left coordinate
-        let cocoaPoint = CGPoint(x: cgPoint.x, y: primaryBounds.maxY - cgPoint.y)
-        for win in windows {
-            if win.unlockButtonScreenRect().insetBy(dx: -16, dy: -12).contains(cocoaPoint) {
-                return true
-            }
-        }
-        return false
-    }
 }
 
-// MARK: - Windows 11-Style Full-Screen Lock Window
+// MARK: - Windows 11-Style Full-Screen Lock & Inline Sign-In Window
 
-private final class LockScreenWindow: NSPanel {
+private final class LockScreenWindow: NSPanel, NSTextFieldDelegate {
+    let isPrimary: Bool
+    var allowsKeyFocus = false
     var onUnlockRequested: (() -> Void)?
+    var onSubmitPassword: ((String) -> Void)?
+    var onCancelSignIn: (() -> Void)?
+    var onRetryBiometric: (() -> Void)?
+    var onBackgroundClickDuringAuth: (() -> Void)?
 
-    private let isPrimary: Bool
     private let lockConfig: LockScreenConfiguration
     private let showSeconds: Bool
+    private let avatarImage: NSImage?
+    private var inSignInMode = false
+
+    // Curtain layer (Windows 11 Clock Screen)
+    private let curtainContainer = NSView()
     private let timeLabel = NSTextField(labelWithString: "")
     private let dateLabel = NSTextField(labelWithString: "")
     private let unlockButton = LockUnlockPillView()
     private let hintLabel = NSTextField(labelWithString: "")
+
+    // Sign-In layer (Windows 11 Inline Auth Screen)
+    private let authDimView = NSView()
+    private let signInContainer = NSView()
+    private let passwordCapsule = NSView()
+    private let passwordField = NSSecureTextField()
+    private let submitButton = NSButton()
+    private let spinner = NSProgressIndicator()
+    private let errorLabel = NSTextField(labelWithString: "")
+    private let biometricHost = NSStackView()
+    private let backButton = NSButton()
 
     private static let timeHMFormatter: DateFormatter = {
         let f = DateFormatter()
@@ -427,17 +665,25 @@ private final class LockScreenWindow: NSPanel {
         return f
     }()
 
-    init(screen: NSScreen, isPrimary: Bool, lockConfig: LockScreenConfiguration, showSeconds: Bool) {
+    init(
+        screen: NSScreen,
+        isPrimary: Bool,
+        lockConfig: LockScreenConfiguration,
+        showSeconds: Bool,
+        avatarImage: NSImage?
+    ) {
         self.isPrimary = isPrimary
         self.lockConfig = lockConfig
         self.showSeconds = showSeconds
+        self.avatarImage = avatarImage
         super.init(
             contentRect: screen.frame,
             styleMask: [.borderless, .nonactivatingPanel],
             backing: .buffered,
             defer: false
         )
-        level = NSWindow.Level(rawValue: NSWindow.Level.statusBar.rawValue + 10)
+        // Strictly above apps, WindowControlsPanel (4), Dock (20), Menu Bar (24), and Taskbar (25) at ALL times.
+        level = .screenSaver
         isOpaque = true
         backgroundColor = .black
         hasShadow = false
@@ -449,22 +695,15 @@ private final class LockScreenWindow: NSPanel {
         updateClock(Date())
     }
 
-    override var canBecomeKey: Bool { false }
+    override var canBecomeKey: Bool { allowsKeyFocus }
     override var canBecomeMain: Bool { false }
 
     override func mouseUp(with event: NSEvent) {
-        onUnlockRequested?()
-    }
-
-    func unlockButtonScreenRect() -> CGRect {
-        guard isPrimary else { return .zero }
-        let inWin = unlockButton.convert(unlockButton.bounds, to: nil)
-        return convertToScreen(inWin)
-    }
-
-    func setAuthenticating(_ authenticating: Bool) {
-        guard isPrimary else { return }
-        unlockButton.setAuthenticating(authenticating, requiresAuth: lockConfig.requireAuthentication)
+        if inSignInMode {
+            onBackgroundClickDuringAuth?()
+        } else {
+            onUnlockRequested?()
+        }
     }
 
     func updateClock(_ date: Date) {
@@ -472,13 +711,183 @@ private final class LockScreenWindow: NSPanel {
         dateLabel.stringValue = Self.dateFormatter.string(from: date)
     }
 
+    func setSignInMode(_ active: Bool, animated: Bool) {
+        inSignInMode = active
+        guard isPrimary else {
+            if animated {
+                NSAnimationContext.runAnimationGroup { ctx in
+                    ctx.duration = 0.20
+                    authDimView.animator().alphaValue = active ? 0.35 : 0.0
+                }
+            } else {
+                authDimView.alphaValue = active ? 0.35 : 0.0
+            }
+            return
+        }
+
+        if active {
+            passwordField.stringValue = ""
+            errorLabel.stringValue = ""
+            errorLabel.isHidden = true
+            setVerifying(false)
+            signInContainer.isHidden = false
+        }
+
+        let applyState = {
+            self.authDimView.alphaValue = active ? 1.0 : 0.0
+            self.curtainContainer.alphaValue = active ? 0.0 : 1.0
+            self.signInContainer.alphaValue = active ? 1.0 : 0.0
+        }
+
+        if animated {
+            NSAnimationContext.runAnimationGroup({ ctx in
+                ctx.duration = 0.20
+                ctx.allowsImplicitAnimation = true
+                self.authDimView.animator().alphaValue = active ? 1.0 : 0.0
+                self.curtainContainer.animator().alphaValue = active ? 0.0 : 1.0
+                self.signInContainer.animator().alphaValue = active ? 1.0 : 0.0
+            }, completionHandler: {
+                if !self.inSignInMode {
+                    self.signInContainer.isHidden = true
+                    self.passwordField.stringValue = ""
+                }
+            })
+        } else {
+            applyState()
+            if !active {
+                signInContainer.isHidden = true
+            }
+        }
+    }
+
+    func focusPasswordField() {
+        guard isPrimary, inSignInMode else { return }
+        makeFirstResponder(passwordField)
+    }
+
+    func setVerifying(_ verifying: Bool) {
+        guard isPrimary else { return }
+        passwordField.isEnabled = !verifying
+        submitButton.isHidden = verifying
+        spinner.isHidden = !verifying
+        if verifying {
+            spinner.startAnimation(nil)
+        } else {
+            spinner.stopAnimation(nil)
+        }
+    }
+
+    func showPasswordError(_ message: String) {
+        guard isPrimary else { return }
+        passwordField.stringValue = ""
+        errorLabel.stringValue = message
+        errorLabel.isHidden = false
+        shakePasswordCapsule()
+    }
+
+    func configureBiometricView(context: LAContext?, biometryType: LABiometryType, retryVisible: Bool) {
+        guard isPrimary else { return }
+        for view in biometricHost.arrangedSubviews {
+            biometricHost.removeArrangedSubview(view)
+            view.removeFromSuperview()
+        }
+
+        let bioName = biometryType == .faceID ? "面容 ID" : "触控 ID"
+
+        if let context {
+            let authView = LAAuthenticationView(context: context, controlSize: .regular)
+            authView.translatesAutoresizingMaskIntoConstraints = false
+            NSLayoutConstraint.activate([
+                authView.widthAnchor.constraint(equalToConstant: 36),
+                authView.heightAnchor.constraint(equalToConstant: 36)
+            ])
+            let label = NSTextField(labelWithString: "轻触\(bioName)或输入密码解锁")
+            label.font = .systemFont(ofSize: 13, weight: .medium)
+            label.textColor = NSColor.white.withAlphaComponent(0.86)
+            biometricHost.addArrangedSubview(authView)
+            biometricHost.addArrangedSubview(label)
+            biometricHost.isHidden = false
+        } else if retryVisible {
+            let retryBtn = NSButton(title: "", target: self, action: #selector(retryBiometricClicked))
+            retryBtn.isBordered = false
+            retryBtn.wantsLayer = true
+            retryBtn.layer?.cornerRadius = 14
+            retryBtn.layer?.backgroundColor = NSColor.white.withAlphaComponent(0.14).cgColor
+            retryBtn.layer?.borderWidth = 1
+            retryBtn.layer?.borderColor = NSColor.white.withAlphaComponent(0.22).cgColor
+            retryBtn.contentTintColor = .white
+            retryBtn.attributedTitle = NSAttributedString(
+                string: " 重试\(bioName)",
+                attributes: [
+                    .foregroundColor: NSColor.white,
+                    .font: NSFont.systemFont(ofSize: 12.5, weight: .medium)
+                ]
+            )
+            retryBtn.image = NSImage(systemSymbolName: "touchid", accessibilityDescription: bioName)?
+                .withSymbolConfiguration(.init(pointSize: 13, weight: .medium))
+            retryBtn.imagePosition = .imageLeading
+            retryBtn.translatesAutoresizingMaskIntoConstraints = false
+            NSLayoutConstraint.activate([
+                retryBtn.heightAnchor.constraint(equalToConstant: 30),
+                retryBtn.widthAnchor.constraint(greaterThanOrEqualToConstant: 132)
+            ])
+            biometricHost.addArrangedSubview(retryBtn)
+            biometricHost.isHidden = false
+        } else {
+            biometricHost.isHidden = true
+        }
+    }
+
+    // MARK: - NSTextFieldDelegate
+
+    func control(_ control: NSControl, textView: NSTextView, doCommandBy commandSelector: Selector) -> Bool {
+        if commandSelector == #selector(NSResponder.insertNewline(_:)) {
+            submitPasswordClicked()
+            return true
+        }
+        if commandSelector == #selector(NSResponder.cancelOperation(_:)) {
+            onCancelSignIn?()
+            return true
+        }
+        return false
+    }
+
+    func controlTextDidChange(_ obj: Notification) {
+        if !errorLabel.isHidden {
+            errorLabel.isHidden = true
+        }
+    }
+
+    @objc private func submitPasswordClicked() {
+        onSubmitPassword?(passwordField.stringValue)
+    }
+
+    @objc private func backToCurtainClicked() {
+        onCancelSignIn?()
+    }
+
+    @objc private func retryBiometricClicked() {
+        onRetryBiometric?()
+    }
+
+    private func shakePasswordCapsule() {
+        guard let layer = passwordCapsule.layer else { return }
+        let anim = CAKeyframeAnimation(keyPath: "transform.translation.x")
+        anim.timingFunction = CAMediaTimingFunction(name: .easeOut)
+        anim.duration = 0.34
+        anim.values = [0, -10, 10, -8, 8, -4, 4, 0]
+        layer.add(anim, forKey: "shake")
+    }
+
+    // MARK: - UI Construction
+
     private func buildUI(for screen: NSScreen) {
         let size = screen.frame.size
         let root = NSView(frame: CGRect(origin: .zero, size: size))
         root.wantsLayer = true
         root.appearance = NSAppearance(named: .darkAqua)
 
-        // 1. Backdrop (Wallpaper with frosted Windows 11 vignette OR rich dark minimal)
+        // 1. Backdrop
         let backdrop = LockBackdropView(
             frame: root.bounds,
             style: lockConfig.backgroundStyle,
@@ -487,7 +896,31 @@ private final class LockScreenWindow: NSPanel {
         backdrop.autoresizingMask = [.width, .height]
         root.addSubview(backdrop)
 
-        // 2. Hero Windows 11 upper-center Clock & Date
+        // 2. Deeper blur/dim overlay shown during Windows 11 Sign-In state
+        authDimView.frame = root.bounds
+        authDimView.autoresizingMask = [.width, .height]
+        authDimView.wantsLayer = true
+        authDimView.alphaValue = 0
+        let authBlur = NSVisualEffectView(frame: authDimView.bounds)
+        authBlur.autoresizingMask = [.width, .height]
+        authBlur.material = .fullScreenUI
+        authBlur.blendingMode = .withinWindow
+        authBlur.state = .active
+        authBlur.alphaValue = 0.55
+        authDimView.addSubview(authBlur)
+        let darkScrim = NSView(frame: authDimView.bounds)
+        darkScrim.autoresizingMask = [.width, .height]
+        darkScrim.wantsLayer = true
+        darkScrim.layer?.backgroundColor = NSColor.black.withAlphaComponent(0.32).cgColor
+        authDimView.addSubview(darkScrim)
+        root.addSubview(authDimView)
+
+        // 3. Curtain container (Clock + Date + Optional status pill + Unlock pill)
+        curtainContainer.frame = root.bounds
+        curtainContainer.autoresizingMask = [.width, .height]
+        curtainContainer.wantsLayer = true
+        root.addSubview(curtainContainer)
+
         let textShadow = NSShadow()
         textShadow.shadowColor = NSColor.black.withAlphaComponent(0.45)
         textShadow.shadowBlurRadius = 18
@@ -510,54 +943,220 @@ private final class LockScreenWindow: NSPanel {
         heroStack.alignment = .centerX
         heroStack.spacing = 6
         heroStack.translatesAutoresizingMaskIntoConstraints = false
-        root.addSubview(heroStack)
+        curtainContainer.addSubview(heroStack)
 
         if isPrimary {
             NSLayoutConstraint.activate([
-                heroStack.centerXAnchor.constraint(equalTo: root.centerXAnchor),
-                heroStack.topAnchor.constraint(equalTo: root.topAnchor, constant: round(size.height * 0.16))
+                heroStack.centerXAnchor.constraint(equalTo: curtainContainer.centerXAnchor),
+                heroStack.topAnchor.constraint(equalTo: curtainContainer.topAnchor, constant: round(size.height * 0.16))
             ])
         } else {
             NSLayoutConstraint.activate([
-                heroStack.centerXAnchor.constraint(equalTo: root.centerXAnchor),
-                heroStack.centerYAnchor.constraint(equalTo: root.centerYAnchor, constant: -24)
+                heroStack.centerXAnchor.constraint(equalTo: curtainContainer.centerXAnchor),
+                heroStack.centerYAnchor.constraint(equalTo: curtainContainer.centerYAnchor, constant: -24)
             ])
         }
 
-        // 3. Optional Custom Lock Message Pill (Primary display)
         let message = lockConfig.customMessage.trimmingCharacters(in: .whitespacesAndNewlines)
         if isPrimary && !message.isEmpty {
             let msgPill = makeStatusMessagePill(message)
-            root.addSubview(msgPill)
+            curtainContainer.addSubview(msgPill)
             NSLayoutConstraint.activate([
-                msgPill.centerXAnchor.constraint(equalTo: root.centerXAnchor),
+                msgPill.centerXAnchor.constraint(equalTo: curtainContainer.centerXAnchor),
                 msgPill.topAnchor.constraint(equalTo: heroStack.bottomAnchor, constant: 28)
             ])
         }
 
-        // 4. Bottom-center Unlock Pill & Hint (Primary display)
         if isPrimary {
-            unlockButton.setAuthenticating(false, requiresAuth: lockConfig.requireAuthentication)
+            unlockButton.configure(requiresAuth: lockConfig.requireAuthentication)
             unlockButton.onClick = { [weak self] in self?.onUnlockRequested?() }
-            root.addSubview(unlockButton)
+            curtainContainer.addSubview(unlockButton)
 
             let sleepHint = lockConfig.preventSleep ? "后台任务与屏幕保持唤醒" : "锁屏保护中"
             hintLabel.stringValue = "按 \(lockConfig.hotkey.displayString) 或空格键解锁 · \(sleepHint)"
             hintLabel.font = .systemFont(ofSize: 12.5, weight: .regular)
-            hintLabel.textColor = NSColor.white.withAlphaComponent(0.62)
+            hintLabel.textColor = NSColor.white.withAlphaComponent(0.64)
             hintLabel.alignment = .center
             hintLabel.translatesAutoresizingMaskIntoConstraints = false
-            root.addSubview(hintLabel)
+            curtainContainer.addSubview(hintLabel)
 
             NSLayoutConstraint.activate([
-                hintLabel.centerXAnchor.constraint(equalTo: root.centerXAnchor),
-                hintLabel.bottomAnchor.constraint(equalTo: root.bottomAnchor, constant: -34),
-                unlockButton.centerXAnchor.constraint(equalTo: root.centerXAnchor),
+                hintLabel.centerXAnchor.constraint(equalTo: curtainContainer.centerXAnchor),
+                hintLabel.bottomAnchor.constraint(equalTo: curtainContainer.bottomAnchor, constant: -34),
+                unlockButton.centerXAnchor.constraint(equalTo: curtainContainer.centerXAnchor),
                 unlockButton.bottomAnchor.constraint(equalTo: hintLabel.topAnchor, constant: -14)
             ])
+
+            buildSignInUI(in: root)
         }
 
         contentView = root
+    }
+
+    private func buildSignInUI(in root: NSView) {
+        signInContainer.frame = root.bounds
+        signInContainer.autoresizingMask = [.width, .height]
+        signInContainer.wantsLayer = true
+        signInContainer.alphaValue = 0
+        signInContainer.isHidden = true
+        root.addSubview(signInContainer)
+
+        // Avatar circle (Windows 11 style)
+        let avatarRing = NSView()
+        avatarRing.wantsLayer = true
+        avatarRing.layer?.cornerRadius = 52
+        avatarRing.layer?.masksToBounds = true
+        avatarRing.layer?.backgroundColor = NSColor.white.withAlphaComponent(0.14).cgColor
+        avatarRing.layer?.borderWidth = 1.5
+        avatarRing.layer?.borderColor = NSColor.white.withAlphaComponent(0.28).cgColor
+        avatarRing.translatesAutoresizingMaskIntoConstraints = false
+
+        let avatarView = NSImageView()
+        avatarView.translatesAutoresizingMaskIntoConstraints = false
+        if let avatarImage {
+            avatarView.image = avatarImage
+            avatarView.imageScaling = .scaleAxesIndependently
+            avatarView.wantsLayer = true
+            avatarView.layer?.cornerRadius = 52
+            avatarView.layer?.masksToBounds = true
+        } else {
+            avatarView.image = NSImage(systemSymbolName: "person.fill", accessibilityDescription: "User")?
+                .withSymbolConfiguration(.init(pointSize: 44, weight: .regular))
+            avatarView.contentTintColor = NSColor.white.withAlphaComponent(0.88)
+        }
+        avatarRing.addSubview(avatarView)
+
+        NSLayoutConstraint.activate([
+            avatarRing.widthAnchor.constraint(equalToConstant: 104),
+            avatarRing.heightAnchor.constraint(equalToConstant: 104),
+            avatarView.centerXAnchor.constraint(equalTo: avatarRing.centerXAnchor),
+            avatarView.centerYAnchor.constraint(equalTo: avatarRing.centerYAnchor),
+            avatarView.widthAnchor.constraint(equalToConstant: avatarImage != nil ? 104 : 52),
+            avatarView.heightAnchor.constraint(equalToConstant: avatarImage != nil ? 104 : 52)
+        ])
+
+        // Display name
+        let fullName = NSFullUserName().trimmingCharacters(in: .whitespacesAndNewlines)
+        let nameLabel = NSTextField(labelWithString: fullName.isEmpty ? NSUserName() : fullName)
+        nameLabel.font = .systemFont(ofSize: 26, weight: .semibold)
+        nameLabel.textColor = .white
+        nameLabel.alignment = .center
+        nameLabel.translatesAutoresizingMaskIntoConstraints = false
+
+        // Password capsule (Windows 11 Fluent input box with bottom accent bar)
+        passwordCapsule.wantsLayer = true
+        passwordCapsule.layer?.cornerRadius = 8
+        passwordCapsule.layer?.masksToBounds = true
+        passwordCapsule.layer?.backgroundColor = NSColor.black.withAlphaComponent(0.46).cgColor
+        passwordCapsule.layer?.borderWidth = 1
+        passwordCapsule.layer?.borderColor = NSColor.white.withAlphaComponent(0.24).cgColor
+        passwordCapsule.translatesAutoresizingMaskIntoConstraints = false
+
+        let accentLine = NSView()
+        accentLine.wantsLayer = true
+        accentLine.layer?.backgroundColor = NSColor(calibratedRed: 0.35, green: 0.72, blue: 1.0, alpha: 0.92).cgColor
+        accentLine.translatesAutoresizingMaskIntoConstraints = false
+
+        passwordField.placeholderAttributedString = NSAttributedString(
+            string: "输入系统登录密码",
+            attributes: [
+                .foregroundColor: NSColor.white.withAlphaComponent(0.50),
+                .font: NSFont.systemFont(ofSize: 14, weight: .regular)
+            ]
+        )
+        passwordField.isBordered = false
+        passwordField.drawsBackground = false
+        passwordField.focusRingType = .none
+        passwordField.font = .systemFont(ofSize: 14, weight: .regular)
+        passwordField.textColor = .white
+        passwordField.delegate = self
+        passwordField.translatesAutoresizingMaskIntoConstraints = false
+
+        submitButton.isBordered = false
+        submitButton.wantsLayer = true
+        submitButton.layer?.cornerRadius = 6
+        submitButton.layer?.backgroundColor = NSColor.white.withAlphaComponent(0.16).cgColor
+        submitButton.image = NSImage(systemSymbolName: "arrow.right", accessibilityDescription: "Unlock")?
+            .withSymbolConfiguration(.init(pointSize: 13, weight: .semibold))
+        submitButton.contentTintColor = .white
+        submitButton.target = self
+        submitButton.action = #selector(submitPasswordClicked)
+        submitButton.translatesAutoresizingMaskIntoConstraints = false
+
+        spinner.style = .spinning
+        spinner.controlSize = .small
+        spinner.isDisplayedWhenStopped = false
+        spinner.isHidden = true
+        spinner.translatesAutoresizingMaskIntoConstraints = false
+
+        passwordCapsule.addSubview(passwordField)
+        passwordCapsule.addSubview(submitButton)
+        passwordCapsule.addSubview(spinner)
+        passwordCapsule.addSubview(accentLine)
+
+        NSLayoutConstraint.activate([
+            passwordCapsule.widthAnchor.constraint(equalToConstant: 304),
+            passwordCapsule.heightAnchor.constraint(equalToConstant: 42),
+
+            passwordField.leadingAnchor.constraint(equalTo: passwordCapsule.leadingAnchor, constant: 14),
+            passwordField.trailingAnchor.constraint(equalTo: submitButton.leadingAnchor, constant: -8),
+            passwordField.centerYAnchor.constraint(equalTo: passwordCapsule.centerYAnchor),
+
+            submitButton.trailingAnchor.constraint(equalTo: passwordCapsule.trailingAnchor, constant: -6),
+            submitButton.centerYAnchor.constraint(equalTo: passwordCapsule.centerYAnchor),
+            submitButton.widthAnchor.constraint(equalToConstant: 30),
+            submitButton.heightAnchor.constraint(equalToConstant: 30),
+
+            spinner.centerXAnchor.constraint(equalTo: submitButton.centerXAnchor),
+            spinner.centerYAnchor.constraint(equalTo: submitButton.centerYAnchor),
+
+            accentLine.leadingAnchor.constraint(equalTo: passwordCapsule.leadingAnchor),
+            accentLine.trailingAnchor.constraint(equalTo: passwordCapsule.trailingAnchor),
+            accentLine.bottomAnchor.constraint(equalTo: passwordCapsule.bottomAnchor),
+            accentLine.heightAnchor.constraint(equalToConstant: 2)
+        ])
+
+        // Error label
+        errorLabel.font = .systemFont(ofSize: 12.5, weight: .medium)
+        errorLabel.textColor = NSColor(calibratedRed: 1.0, green: 0.56, blue: 0.52, alpha: 1.0)
+        errorLabel.alignment = .center
+        errorLabel.isHidden = true
+        errorLabel.translatesAutoresizingMaskIntoConstraints = false
+
+        // Inline biometric row (Touch ID / Apple Watch via LocalAuthenticationEmbeddedUI)
+        biometricHost.orientation = .horizontal
+        biometricHost.alignment = .centerY
+        biometricHost.spacing = 10
+        biometricHost.isHidden = true
+        biometricHost.translatesAutoresizingMaskIntoConstraints = false
+
+        // Subtle return button
+        backButton.isBordered = false
+        backButton.attributedTitle = NSAttributedString(
+            string: "返回锁屏 (Esc)",
+            attributes: [
+                .foregroundColor: NSColor.white.withAlphaComponent(0.72),
+                .font: NSFont.systemFont(ofSize: 12.5, weight: .regular)
+            ]
+        )
+        backButton.target = self
+        backButton.action = #selector(backToCurtainClicked)
+        backButton.translatesAutoresizingMaskIntoConstraints = false
+
+        let centerStack = NSStackView(views: [avatarRing, nameLabel, passwordCapsule, errorLabel, biometricHost, backButton])
+        centerStack.orientation = .vertical
+        centerStack.alignment = .centerX
+        centerStack.spacing = 14
+        centerStack.setCustomSpacing(18, after: nameLabel)
+        centerStack.setCustomSpacing(10, after: passwordCapsule)
+        centerStack.setCustomSpacing(18, after: biometricHost)
+        centerStack.translatesAutoresizingMaskIntoConstraints = false
+        signInContainer.addSubview(centerStack)
+
+        NSLayoutConstraint.activate([
+            centerStack.centerXAnchor.constraint(equalTo: signInContainer.centerXAnchor),
+            centerStack.centerYAnchor.constraint(equalTo: signInContainer.centerYAnchor, constant: -16)
+        ])
     }
 
     private func makeStatusMessagePill(_ text: String) -> NSView {
@@ -642,7 +1241,6 @@ private final class LockBackdropView: NSView {
     override func draw(_ dirtyRect: NSRect) {
         super.draw(dirtyRect)
         if style == .wallpaper && wallpaperImage != nil { return }
-        // Rich Windows-Spotlight-inspired deep dark gradient
         let bg = NSGradient(colorsAndLocations:
             (NSColor(calibratedRed: 0.08, green: 0.12, blue: 0.22, alpha: 1.0), 0.0),
             (NSColor(calibratedRed: 0.05, green: 0.07, blue: 0.13, alpha: 1.0), 0.52),
@@ -711,15 +1309,11 @@ private final class LockUnlockPillView: NSView {
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
     override func hitTest(_ point: NSPoint) -> NSView? { bounds.contains(convert(point, from: superview)) ? self : nil }
 
-    func setAuthenticating(_ authenticating: Bool, requiresAuth: Bool) {
-        let symbol = authenticating ? "touchid" : (requiresAuth ? "lock.fill" : "lock.open.fill")
+    func configure(requiresAuth: Bool) {
+        let symbol = requiresAuth ? "lock.fill" : "lock.open.fill"
         iconView.image = NSImage(systemSymbolName: symbol, accessibilityDescription: "Unlock")?
             .withSymbolConfiguration(.init(pointSize: 14, weight: .medium))
-        if authenticating {
-            titleLabel.stringValue = "正在验证身份（点此重新弹出）"
-        } else {
-            titleLabel.stringValue = requiresAuth ? "使用触控 ID 或密码解锁" : "点击解锁"
-        }
+        titleLabel.stringValue = requiresAuth ? "点击解锁（触控 ID / 密码）" : "点击解锁"
     }
 
     override func updateTrackingAreas() {
@@ -742,3 +1336,4 @@ private final class LockUnlockPillView: NSView {
         layer?.borderColor = NSColor.white.withAlphaComponent(hovered ? 0.34 : 0.22).cgColor
     }
 }
+

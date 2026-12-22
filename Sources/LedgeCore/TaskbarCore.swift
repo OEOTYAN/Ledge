@@ -11,6 +11,47 @@ public enum TaskbarMiddleClickAction: String, Codable, CaseIterable, Equatable {
     case newWindow
 }
 
+public enum DockOrientation: String, Codable, CaseIterable, Equatable {
+    case bottom
+    case left
+    case right
+
+    public init(defaultsValue: String?) {
+        switch defaultsValue?.lowercased() {
+        case "left": self = .left
+        case "right": self = .right
+        default: self = .bottom
+        }
+    }
+
+    public var localizedLabel: String {
+        switch self {
+        case .bottom: return "底部"
+        case .left: return "左侧"
+        case .right: return "右侧"
+        }
+    }
+}
+
+public struct DockSnapshot: Codable, Equatable {
+    public let orientation: DockOrientation
+    public let autohide: Bool
+
+    public init(orientation: DockOrientation, autohide: Bool) {
+        self.orientation = orientation
+        self.autohide = autohide
+    }
+
+    public var isRecommendedForLedge: Bool {
+        (orientation == .left || orientation == .right) && autohide
+    }
+
+    public var statusSummary: String {
+        let hideText = autohide ? "已自动隐藏" : "常驻显示"
+        return "当前位于\(orientation.localizedLabel) · \(hideText)"
+    }
+}
+
 public struct PinnedApp: Codable, Equatable, Hashable {
     public var bundleID: String
     public var action: PinnedAppAction
@@ -67,6 +108,7 @@ public struct TaskbarConfiguration: Codable, Equatable {
     public var recentStartApps: [String]
     public var blacklistedBundleIDs: [String]
     public var lockScreen: LockScreenConfiguration
+    public var hasCompletedOnboarding: Bool
 
     public var clampedBarHeight: CGFloat {
         min(max(round(barHeight), Self.minBarHeight), Self.maxBarHeight)
@@ -90,7 +132,8 @@ public struct TaskbarConfiguration: Codable, Equatable {
         startPinnedApps: [String] = defaultStartPinnedBundleIDs,
         recentStartApps: [String] = [],
         blacklistedBundleIDs: [String] = defaultBlacklist,
-        lockScreen: LockScreenConfiguration = LockScreenConfiguration()
+        lockScreen: LockScreenConfiguration = LockScreenConfiguration(),
+        hasCompletedOnboarding: Bool = false
     ) {
         self.enabled = enabled
         self.showWindowControls = showWindowControls
@@ -110,13 +153,14 @@ public struct TaskbarConfiguration: Codable, Equatable {
         self.recentStartApps = recentStartApps
         self.blacklistedBundleIDs = blacklistedBundleIDs
         self.lockScreen = lockScreen
+        self.hasCompletedOnboarding = hasCompletedOnboarding
     }
 
     private enum CodingKeys: String, CodingKey {
         case enabled, showWindowControls, barHeight, autoHide
         case showStartButton, showAppBadges, showClock, showClockSeconds, showDesktopCorner
         case showHiddenWindows, showWindowsFromAllScreens, constrainVisibleFrameWindows, middleClickAction
-        case pinnedApps, startPinnedApps, recentStartApps, blacklistedBundleIDs, lockScreen
+        case pinnedApps, startPinnedApps, recentStartApps, blacklistedBundleIDs, lockScreen, hasCompletedOnboarding
     }
 
     public init(from decoder: Decoder) throws {
@@ -139,6 +183,9 @@ public struct TaskbarConfiguration: Codable, Equatable {
         recentStartApps = try container.decodeIfPresent([String].self, forKey: .recentStartApps) ?? []
         blacklistedBundleIDs = try container.decodeIfPresent([String].self, forKey: .blacklistedBundleIDs) ?? Self.defaultBlacklist
         lockScreen = try container.decodeIfPresent(LockScreenConfiguration.self, forKey: .lockScreen) ?? LockScreenConfiguration()
+        // Existing saved configs without this key come from prior versions, so treat them as already onboarded;
+        // brand-new installs set hasCompletedOnboarding = false explicitly in buildInitialConfiguration().
+        hasCompletedOnboarding = try container.decodeIfPresent(Bool.self, forKey: .hasCompletedOnboarding) ?? true
     }
 }
 

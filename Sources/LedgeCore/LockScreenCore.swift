@@ -40,6 +40,43 @@ public struct LockScreenHotkey: Codable, Equatable {
         return parts + Self.keyLabel(for: keyCode)
     }
 
+    /// macOS system escape hatches that should never be swallowed:
+    /// Force Quit (Cmd+Opt+Esc) and macOS System Lock (Ctrl+Cmd+Q).
+    public static func isEmergencyEscape(keyCode: UInt16, rawModifiers: UInt64) -> Bool {
+        let relevant = rawModifiers & relevantMask
+        if keyCode == 53 && relevant == (commandFlag | optionFlag) { return true }
+        if keyCode == 12 && relevant == (controlFlag | commandFlag) { return true }
+        return false
+    }
+
+    /// System/app-switching shortcuts blocked while the in-window sign-in prompt is visible
+    /// so desktop apps, Spotlight, and Mission Control cannot be surfaced before unlock.
+    /// Note: Ctrl+Space is intentionally allowed so users can switch IME to type passwords.
+    public static func isBlockedDuringAuthentication(keyCode: UInt16, rawModifiers: UInt64) -> Bool {
+        if isEmergencyEscape(keyCode: keyCode, rawModifiers: rawModifiers) { return false }
+        let relevant = rawModifiers & relevantMask
+        let hasCmd = (relevant & commandFlag) != 0
+        let hasCtrl = (relevant & controlFlag) != 0
+
+        if hasCmd {
+            // Cmd+Tab (48), Cmd+Space (49), Cmd+Q (12), Cmd+H (4), Cmd+M (46), Cmd+W (13), Cmd+, (43), Cmd+backtick (50)
+            if [48, 49, 12, 4, 46, 13, 43, 50].contains(keyCode) {
+                return true
+            }
+        }
+        if hasCtrl && !hasCmd {
+            // Mission Control / Spaces arrow keys (Left 123, Right 124, Down 125, Up 126)
+            if [123, 124, 125, 126].contains(keyCode) {
+                return true
+            }
+        }
+        // Mission Control (F3: 99 / 160), Launchpad (F4: 118 / 131), Show Desktop (F11: 103)
+        if [99, 160, 118, 131, 103].contains(keyCode) {
+            return true
+        }
+        return false
+    }
+
     public static func keyLabel(for keyCode: UInt16) -> String {
         switch keyCode {
         case 0: return "A"
@@ -134,6 +171,7 @@ public enum LockKeyDecision: Equatable {
     case block
     case triggerLock
     case triggerUnlock
+    case cancelAuthentication
 }
 
 public struct LockScreenStateMachine: Equatable {
@@ -143,6 +181,7 @@ public struct LockScreenStateMachine: Equatable {
 
     public var isCoveringScreen: Bool { phase != .unlocked }
     public var shouldBlockInput: Bool { phase == .locked }
+    public var shouldFilterKeys: Bool { phase != .unlocked }
 
     public mutating func lock() -> Bool {
         guard phase == .unlocked else { return false }
@@ -175,6 +214,10 @@ public struct LockScreenStateMachine: Equatable {
         rawModifiers: UInt64,
         configuration: LockScreenConfiguration
     ) -> LockKeyDecision {
+        if LockScreenHotkey.isEmergencyEscape(keyCode: keyCode, rawModifiers: rawModifiers) {
+            return .passThrough
+        }
+        let relevant = rawModifiers & LockScreenHotkey.relevantMask
         switch phase {
         case .unlocked:
             guard configuration.enabled,
@@ -186,14 +229,19 @@ public struct LockScreenStateMachine: Equatable {
             if configuration.hotkey.matches(keyCode: keyCode, rawModifiers: rawModifiers) {
                 return .triggerUnlock
             }
-            let hasMods = (rawModifiers & LockScreenHotkey.relevantMask) != 0
-            if !hasMods && (keyCode == 36 || keyCode == 49 || keyCode == 76) { // Return, Space, Enter
+            if relevant == 0 && (keyCode == 36 || keyCode == 49 || keyCode == 76) { // Return, Space, Enter
                 return .triggerUnlock
             }
             return .block
         case .authenticating:
             if configuration.hotkey.matches(keyCode: keyCode, rawModifiers: rawModifiers) {
                 return .triggerUnlock
+            }
+            if relevant == 0 && keyCode == 53 { // Esc returns to lock curtain
+                return .cancelAuthentication
+            }
+            if LockScreenHotkey.isBlockedDuringAuthentication(keyCode: keyCode, rawModifiers: rawModifiers) {
+                return .block
             }
             return .passThrough
         }

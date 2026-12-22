@@ -38,19 +38,24 @@ Maximized and snapped windows always fit cleanly above the taskbar, remember the
 
 ### Start-Style App Launcher
 - **Independent pinned grid**: launcher pins and taskbar pins are stored and managed separately.
-- **Instant search** across installed apps (supports localized names, English names, and bundle IDs) with full keyboard navigation.
-- **A–Z grouped All Apps** virtualized list, **Recommended** recent apps and files, quick folder shortcuts, and a **Power menu** (Lock Screen, Sleep, Restart, Shut Down).
+- **Instant search & one-click launch** across installed apps (supports localized names, English names, and bundle IDs) with smooth keyboard navigation and dedicated per-row pin buttons.
+- **A–Z grouped All Apps** virtualized list, **Recommended** recent apps and files, quick folder shortcuts, and a **floating acrylic Power menu** (Privacy Lock Screen, System Lock, Sleep, Restart, Shut Down).
 
 ### Top-Right Window Controls, Edge Snapping & Drag-to-Restore
 - **Windows-style top-right window buttons** (toggleable in Settings, menu bar, or taskbar context menu): floating minimize, maximize/restore, and close buttons rendered as a separate overlay without modifying app contents (automatically adopts macOS 26 Liquid Glass when built with Xcode 26 / Swift 6.2+).
 - **Windows-style edge snapping**: drag any resizable window to the **top edge** to maximize, **left/right edges** for half-screen tiling, or **screen corners** for quarter-screen tiling — strictly bounded above the bottom taskbar.
 - **Drag-to-restore from maximized or snapped windows**: drag down from the empty title bar to smoothly restore the window's saved size under your cursor, while passing tabs, toolbars, buttons, text fields, and double-clicks straight through to the app (works with native AppKit, Chromium/Chrome, and Electron apps).
-- **Native edge-tiling conflict toggle**: optionally disable macOS Sequoia+ native edge-drag tiling from Settings.
+- **Full-visible window avoidance & native tiling toggle**: automatically keeps desktop-filling windows clear of the bottom taskbar (while hiding the bar for true full-screen Spaces), plus an option to disable macOS native edge-drag tiling from Settings.
 
 ### Windows-Style Privacy Lock Screen (Keep-Awake)
 - **Full-screen multi-monitor lock screen** (`⇧⌘L` customizable global hotkey, menu bar, or launcher power menu) with a Windows-style large clock, date, blurred desktop wallpaper or minimal dark backdrop, and an optional custom status message pill.
+- **Zero-leakage in-window Windows-style sign-in**: stays strictly above the Dock, Menu Bar, taskbar, window controls, and all applications throughout both locking and authentication, with an inline sign-in view supporting **Touch ID / Apple Watch** (`LocalAuthenticationEmbeddedUI`) and **macOS login password** (`OpenDirectory`) directly inside the lock screen.
 - **Keeps displays & background tasks awake** via `IOPMAssertion` (`PreventUserIdleDisplaySleep`) so agents, builds, and downloads continue uninterrupted while you step away.
-- **Input blocking + Touch ID / Password unlock**: blocks accidental keyboard and mouse input while locked, and supports native macOS `LocalAuthentication` (Touch ID, Apple Watch, or login password) to unlock.
+- **Input & shortcut protection**: blocks accidental keyboard/mouse input while locked and blocks app-switching, Spotlight, and Mission Control shortcuts during sign-in, while always preserving macOS emergency escapes (`⌘⌥Esc`, `⌃⌘Q`).
+
+### First-Run Onboarding & Native Dock Helper
+- **Guided initial setup**: on first launch (or anytime from the menu bar / Settings), Ledge walks you through Accessibility permission, optional Full Disk Access, and disabling native edge tiling.
+- **One-click macOS Dock adjustment**: optionally move the native macOS Dock to the **left or right side with auto-hide enabled** so it never overlaps the bottom taskbar — your previous Dock settings are backed up automatically and can be restored with one click.
 
 ## Quick Interaction Guide
 
@@ -120,12 +125,15 @@ Ledge is written in pure Swift + AppKit with **zero third-party dependencies**:
   - `WindowGeometry.swift` — Multi-display usable-frame calculation, Dock/taskbar reservation, drag-restore geometry, and edge-snap zones.
   - `WindowSession.swift` — Per-window state machine preserving normal/maximized/snapped frames and revision-checked frame operations.
   - `TitlebarInput.swift` — Accessibility ancestry hit policy and 4 px drag-vs-click gesture state machine.
-  - `TaskbarCore.swift` — Taskbar configuration model, app-grouping planner, title sanitizer, and responsive tile layout.
+  - `TaskbarCore.swift` — Taskbar configuration model, Dock layout snapshot model, app-grouping planner, title sanitizer, and responsive tile layout.
+  - `LockScreenCore.swift` — Lock screen configuration, hotkey matching, state machine, and authentication shortcut filtering.
 - `Sources/Ledge` — Native macOS runtime & UI:
   - `WindowService.swift` / `WindowObservation.swift` / `WindowEnvironment.swift` / `AccessibilityAccess.swift` — Event-driven `AXObserver` tracking, fast 60 Hz drag path, Dock badge reader, and unified window actions on a serial worker queue.
   - `MouseInputObservation.swift` — Session `CGEventTap` handling maximized/snapped titlebar drag-to-restore while forwarding clicks verbatim.
   - `WindowControlsPanel.swift` — Floating top-right minimize/maximize/close panel.
-  - `TaskbarPanel.swift` / `TaskbarFlyoutPanel.swift` / `StartMenuPanel.swift` / `TaskbarSettingsWindow.swift` / `TaskbarStore.swift` — Taskbar, hover window cards, snap preview, app launcher, settings UI, and persistence.
+  - `LockScreenController.swift` — Multi-display `.screenSaver`-level lock overlay, inline Windows-style Touch ID / password authentication, input blocking, and `IOPMAssertion` keep-awake management.
+  - `OnboardingWindow.swift` — First-run setup guide with live permission status and reversible macOS Dock side-hide helper.
+  - `TaskbarPanel.swift` / `TaskbarFlyoutPanel.swift` / `StartMenuPanel.swift` / `TaskbarSettingsWindow.swift` / `TaskbarStore.swift` — Taskbar, hover window cards, snap preview, app launcher & floating power menu, tabbed settings UI, and persistence.
 
 ## Technical Notes
 

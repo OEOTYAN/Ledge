@@ -31,12 +31,16 @@ final class StartMenuPanel: NSPanel, NSWindowDelegate, NSTextFieldDelegate, NSTa
 
     // All Apps / Search view: virtualized NSTableView (zero multi-thread icon storms)
     private let tableScrollView = NSScrollView()
-    private let allAppsTable = NSTableView()
+    private let allAppsTable = StartAppsTableView()
+    private let powerMenuPanel = StartPowerMenuPanel()
+    private var powerButtonRef: NSView?
+    private var scrollBoundsObserver: NSObjectProtocol?
 
     private var allApps: [InstalledAppInfo] = []
     private var recentFiles: [RecentFileItem] = []
     private var tableRows: [AllAppsRowModel] = []
     private var showingAllApps = false
+    private var keyboardSelectedRow: Int?
     private var outsideMonitor: Any?
     private var localMonitor: Any?
     private var lastDismissTime: CFAbsoluteTime = 0
@@ -69,6 +73,19 @@ final class StartMenuPanel: NSPanel, NSWindowDelegate, NSTextFieldDelegate, NSTa
 
     override var canBecomeKey: Bool { true }
     override var canBecomeMain: Bool { false }
+
+    var ownWindowIDs: Set<CGWindowID> {
+        var ids = Set<CGWindowID>()
+        if windowNumber > 0 { ids.insert(CGWindowID(windowNumber)) }
+        if powerMenuPanel.windowNumber > 0 { ids.insert(CGWindowID(powerMenuPanel.windowNumber)) }
+        return ids
+    }
+
+    deinit {
+        if let scrollBoundsObserver {
+            NotificationCenter.default.removeObserver(scrollBoundsObserver)
+        }
+    }
 
     func toggle(anchorScreenRect: CGRect, on screen: NSScreen) {
         if isVisible {
@@ -114,6 +131,8 @@ final class StartMenuPanel: NSPanel, NSWindowDelegate, NSTextFieldDelegate, NSTa
 
     func dismiss() {
         removeMonitors()
+        powerMenuPanel.dismiss()
+        allAppsTable.clearHover()
         guard isVisible else { return }
         lastDismissTime = CACurrentMediaTime()
         orderOut(nil)
@@ -125,12 +144,17 @@ final class StartMenuPanel: NSPanel, NSWindowDelegate, NSTextFieldDelegate, NSTa
     }
 
     func controlTextDidChange(_ obj: Notification) {
+        powerMenuPanel.dismiss()
         clearSearchButton.isHidden = searchField.stringValue.isEmpty
         reloadContent()
     }
 
     func control(_ control: NSControl, textView: NSTextView, doCommandBy commandSelector: Selector) -> Bool {
         if commandSelector == #selector(NSResponder.cancelOperation(_:)) {
+            if powerMenuPanel.isVisible {
+                powerMenuPanel.dismiss()
+                return true
+            }
             if !searchField.stringValue.isEmpty {
                 searchField.stringValue = ""
                 clearSearchButton.isHidden = true
@@ -150,8 +174,7 @@ final class StartMenuPanel: NSPanel, NSWindowDelegate, NSTextFieldDelegate, NSTa
             return true
         }
         if commandSelector == #selector(NSResponder.insertNewline(_:)) {
-            let row = allAppsTable.selectedRow
-            if row >= 0, row < tableRows.count, case let .app(app) = tableRows[row] {
+            if let row = keyboardSelectedRow, row >= 0, row < tableRows.count, case let .app(app) = tableRows[row] {
                 launchInstalledApp(app)
                 return true
             }
@@ -165,16 +188,27 @@ final class StartMenuPanel: NSPanel, NSWindowDelegate, NSTextFieldDelegate, NSTa
     }
 
     private func selectNextAppRow(direction: Int) {
-        var idx = allAppsTable.selectedRow
-        if idx < 0 { idx = direction > 0 ? -1 : tableRows.count }
+        var idx = keyboardSelectedRow ?? (direction > 0 ? -1 : tableRows.count)
         while true {
             idx += direction
             guard idx >= 0 && idx < tableRows.count else { break }
             if case .app = tableRows[idx] {
-                allAppsTable.selectRowIndexes(IndexSet(integer: idx), byExtendingSelection: false)
+                setKeyboardSelectedRow(idx)
                 allAppsTable.scrollRowToVisible(idx)
                 break
             }
+        }
+    }
+
+    private func setKeyboardSelectedRow(_ newRow: Int?) {
+        let oldRow = keyboardSelectedRow
+        keyboardSelectedRow = newRow
+        allAppsTable.keyboardSelectedRow = newRow
+        if let oldRow, oldRow != newRow {
+            allAppsTable.refreshRowVisualState(oldRow)
+        }
+        if let newRow {
+            allAppsTable.refreshRowVisualState(newRow)
         }
     }
 
@@ -256,6 +290,7 @@ final class StartMenuPanel: NSPanel, NSWindowDelegate, NSTextFieldDelegate, NSTa
 
         modeButton.onClick = { [weak self] in
             guard let self else { return }
+            self.powerMenuPanel.dismiss()
             self.showingAllApps.toggle()
             self.reloadContent()
         }
@@ -279,12 +314,25 @@ final class StartMenuPanel: NSPanel, NSWindowDelegate, NSTextFieldDelegate, NSTa
         allAppsTable.addTableColumn(col)
         allAppsTable.headerView = nil
         allAppsTable.backgroundColor = .clear
-        allAppsTable.selectionHighlightStyle = .regular
+        allAppsTable.selectionHighlightStyle = .none
         allAppsTable.intercellSpacing = NSSize(width: 0, height: 2)
         allAppsTable.dataSource = self
         allAppsTable.delegate = self
-        allAppsTable.target = self
-        allAppsTable.action = #selector(tableRowClicked)
+        allAppsTable.isAppRow = { [weak self] row in
+            guard let self, row >= 0, row < self.tableRows.count else { return false }
+            if case .app = self.tableRows[row] { return true }
+            return false
+        }
+        allAppsTable.onRowClicked = { [weak self] row in
+            guard let self, row >= 0, row < self.tableRows.count, case let .app(app) = self.tableRows[row] else { return }
+            self.powerMenuPanel.dismiss()
+            self.launchInstalledApp(app)
+        }
+        allAppsTable.onRowRightClicked = { [weak self] row, anchor in
+            guard let self, row >= 0, row < self.tableRows.count, case let .app(app) = self.tableRows[row] else { return }
+            self.powerMenuPanel.dismiss()
+            self.showAppMenu(bundleID: app.bundleID, url: app.url, fromStartPinnedGrid: false, anchor: anchor)
+        }
 
         tableScrollView.drawsBackground = false
         tableScrollView.borderType = .noBorder
@@ -293,6 +341,14 @@ final class StartMenuPanel: NSPanel, NSWindowDelegate, NSTextFieldDelegate, NSTa
         tableScrollView.documentView = allAppsTable
         tableScrollView.isHidden = true
         tableScrollView.translatesAutoresizingMaskIntoConstraints = false
+        tableScrollView.contentView.postsBoundsChangedNotifications = true
+        scrollBoundsObserver = NotificationCenter.default.addObserver(
+            forName: NSView.boundsDidChangeNotification,
+            object: tableScrollView.contentView,
+            queue: .main
+        ) { [weak self] _ in
+            self?.allAppsTable.refreshHoverFromCurrentMouse()
+        }
 
         // 4. Footer bar (User profile left; folders + settings + Power button right — Windows 11 layout)
         let footerSeparator = NSView()
@@ -327,6 +383,7 @@ final class StartMenuPanel: NSPanel, NSWindowDelegate, NSTextFieldDelegate, NSTa
             DispatchQueue.main.async { self?.onOpenSettings?() }
         }
         let powerBtn = StartFooterIconButton(symbol: "power", tooltip: "电源") {}
+        powerButtonRef = powerBtn
         powerBtn.onClickAnchor = { [weak self, weak powerBtn] in
             guard let self, let powerBtn else { return }
             self.showPowerMenu(anchor: powerBtn)
@@ -412,10 +469,11 @@ final class StartMenuPanel: NSPanel, NSWindowDelegate, NSTextFieldDelegate, NSTa
                     || app.bundleID.localizedCaseInsensitiveContains(query)
             }
             tableRows = matches.map { .app($0) }
+            keyboardSelectedRow = tableRows.isEmpty ? nil : 0
+            allAppsTable.keyboardSelectedRow = keyboardSelectedRow
+            allAppsTable.clearHover()
             allAppsTable.reloadData()
-            if !tableRows.isEmpty {
-                allAppsTable.selectRowIndexes(IndexSet(integer: 0), byExtendingSelection: false)
-            }
+            allAppsTable.refreshHoverFromCurrentMouse()
             return
         }
 
@@ -426,13 +484,19 @@ final class StartMenuPanel: NSPanel, NSWindowDelegate, NSTextFieldDelegate, NSTa
             homeScrollView.isHidden = true
             tableScrollView.isHidden = false
             buildGroupedAllAppsRows()
+            keyboardSelectedRow = nil
+            allAppsTable.keyboardSelectedRow = nil
+            allAppsTable.clearHover()
             allAppsTable.reloadData()
-            allAppsTable.deselectAll(nil)
+            allAppsTable.refreshHoverFromCurrentMouse()
         } else {
             sectionTitleLabel.stringValue = "已固定"
             modeButton.setTitle("所有应用  ›")
             tableScrollView.isHidden = true
             homeScrollView.isHidden = false
+            keyboardSelectedRow = nil
+            allAppsTable.keyboardSelectedRow = nil
+            allAppsTable.clearHover()
             buildHomeContent()
         }
     }
@@ -630,25 +694,22 @@ final class StartMenuPanel: NSPanel, NSWindowDelegate, NSTextFieldDelegate, NSTa
                 return v
             }()
             let startPinned = !app.bundleID.isEmpty && store.isStartPinned(app.bundleID)
-            rowView.configure(app: app, icon: AppRegistry.shared.icon(forURL: app.url), startPinned: startPinned)
-            rowView.onClick = { [weak self] in self?.launchInstalledApp(app) }
-            rowView.onToggleStartPin = { [weak self] in
+            rowView.configure(
+                app: app,
+                icon: AppRegistry.shared.icon(forURL: app.url),
+                startPinned: startPinned,
+                hovered: row == allAppsTable.hoveredRow,
+                keyboardSelected: row == keyboardSelectedRow,
+                pressed: row == allAppsTable.pressedRow
+            )
+            rowView.onToggleStartPin = { [weak self, weak rowView] in
                 guard let self, !app.bundleID.isEmpty else { return }
                 self.store.toggleStartPin(bundleID: app.bundleID)
-                self.allAppsTable.reloadData(forRowIndexes: IndexSet(integer: row), columnIndexes: IndexSet(integer: 0))
-            }
-            rowView.onRightClick = { [weak self, weak rowView] in
-                guard let self, let rowView else { return }
-                self.showAppMenu(bundleID: app.bundleID, url: app.url, fromStartPinnedGrid: false, anchor: rowView)
+                let nowPinned = self.store.isStartPinned(app.bundleID)
+                rowView?.setPinned(nowPinned)
             }
             return rowView
         }
-    }
-
-    @objc private func tableRowClicked() {
-        let row = allAppsTable.clickedRow
-        guard row >= 0, row < tableRows.count, case let .app(app) = tableRows[row] else { return }
-        launchInstalledApp(app)
     }
 
     // MARK: - Context & Power Menus
@@ -692,7 +753,7 @@ final class StartMenuPanel: NSPanel, NSWindowDelegate, NSTextFieldDelegate, NSTa
                 NSWorkspace.shared.activateFileViewerSelecting([url])
             })
         }
-        menu.popUp(positioning: nil, at: NSPoint(x: 8, y: anchor.bounds.height), in: anchor)
+        popUpSmart(menu, anchor: anchor, alignRight: false)
     }
 
     private func showFileMenu(_ file: RecentFileItem, anchor: NSView) {
@@ -702,10 +763,11 @@ final class StartMenuPanel: NSPanel, NSWindowDelegate, NSTextFieldDelegate, NSTa
             self?.dismiss()
             NSWorkspace.shared.activateFileViewerSelecting([file.url])
         })
-        menu.popUp(positioning: nil, at: NSPoint(x: 8, y: anchor.bounds.height), in: anchor)
+        popUpSmart(menu, anchor: anchor, alignRight: false)
     }
 
     private func showUserMenu(anchor: NSView) {
+        powerMenuPanel.dismiss()
         let menu = NSMenu()
         menu.addItem(makeMenuItem("打开个人主目录") { [weak self] in
             self?.dismiss()
@@ -723,38 +785,65 @@ final class StartMenuPanel: NSPanel, NSWindowDelegate, NSTextFieldDelegate, NSTa
     }
 
     private func showPowerMenu(anchor: NSView) {
-        let menu = NSMenu()
+        if powerMenuPanel.isVisible {
+            powerMenuPanel.dismiss()
+            return
+        }
         let hotkeyText = store.configuration.lockScreen.hotkey.displayString
-        menu.addItem(makeMenuItem("隐私锁屏（\(hotkeyText) · 保持唤醒）") { [weak self] in
-            self?.dismiss()
-            DispatchQueue.main.async { self?.onLockScreen?() }
-        })
-        menu.addItem(makeMenuItem("系统锁屏（休眠显示器）") { [weak self] in
-            self?.dismiss()
-            self?.runSystemAction(.lockScreen)
-        })
-        menu.addItem(makeMenuItem("睡眠") { [weak self] in
-            self?.dismiss()
-            self?.runSystemAction(.sleep)
-        })
-        menu.addItem(.separator())
-        menu.addItem(makeMenuItem("重新启动…") { [weak self] in
-            self?.dismiss()
-            self?.runSystemAction(.restart)
-        })
-        menu.addItem(makeMenuItem("关机…") { [weak self] in
-            self?.dismiss()
-            self?.runSystemAction(.shutDown)
-        })
-        menu.update()
-        let x = anchor.bounds.width - menu.size.width
-        popUpAbove(menu, anchor: anchor, x: x)
+        let items: [StartPowerMenuEntry] = [
+            .action(symbol: "lock.shield.fill", title: "隐私锁屏", detail: hotkeyText, destructive: false) { [weak self] in
+                self?.dismiss()
+                DispatchQueue.main.async { self?.onLockScreen?() }
+            },
+            .action(symbol: "lock.fill", title: "系统锁屏", detail: "休眠屏幕", destructive: false) { [weak self] in
+                self?.dismiss()
+                self?.runSystemAction(.lockScreen)
+            },
+            .action(symbol: "moon.fill", title: "睡眠", detail: nil, destructive: false) { [weak self] in
+                self?.dismiss()
+                self?.runSystemAction(.sleep)
+            },
+            .separator,
+            .action(symbol: "arrow.clockwise", title: "重新启动…", detail: nil, destructive: false) { [weak self] in
+                self?.dismiss()
+                self?.runSystemAction(.restart)
+            },
+            .action(symbol: "power", title: "关机…", detail: nil, destructive: true) { [weak self] in
+                self?.dismiss()
+                self?.runSystemAction(.shutDown)
+            }
+        ]
+        let anchorScreen = convertToScreen(anchor.convert(anchor.bounds, to: nil))
+        let targetScreen = self.screen ?? NSScreen.main ?? NSScreen.screens.first
+        powerMenuPanel.present(entries: items, anchorScreenRect: anchorScreen, on: targetScreen)
     }
 
     private func popUpAbove(_ menu: NSMenu, anchor: NSView, x: CGFloat) {
         menu.update()
-        let y = anchor.bounds.height + 6 + menu.size.height
-        menu.popUp(positioning: nil, at: NSPoint(x: x, y: y), in: anchor)
+        let menuSize = menu.size
+        let anchorScreen = convertToScreen(anchor.convert(anchor.bounds, to: nil))
+        let screenFrame = (self.screen ?? NSScreen.main)?.visibleFrame ?? CGRect(x: 0, y: 0, width: 1920, height: 1080)
+        let rawX = anchorScreen.minX + x
+        let screenX = min(max(rawX, screenFrame.minX + 8), max(screenFrame.minX + 8, screenFrame.maxX - menuSize.width - 8))
+        let topY = min(anchorScreen.maxY + 8 + menuSize.height, screenFrame.maxY - 8)
+        menu.popUp(positioning: nil, at: NSPoint(x: round(screenX), y: round(topY)), in: nil)
+    }
+
+    private func popUpSmart(_ menu: NSMenu, anchor: NSView, alignRight: Bool) {
+        menu.update()
+        let menuSize = menu.size
+        let anchorScreen = convertToScreen(anchor.convert(anchor.bounds, to: nil))
+        let screenFrame = (self.screen ?? NSScreen.main)?.visibleFrame ?? CGRect(x: 0, y: 0, width: 1920, height: 1080)
+        let rawX = alignRight ? (anchorScreen.maxX - menuSize.width) : (anchorScreen.minX + 8)
+        let screenX = min(max(rawX, screenFrame.minX + 8), max(screenFrame.minX + 8, screenFrame.maxX - menuSize.width - 8))
+        let spaceBelow = anchorScreen.minY - screenFrame.minY
+        let topY: CGFloat
+        if spaceBelow >= menuSize.height + 12 {
+            topY = anchorScreen.minY - 2
+        } else {
+            topY = min(anchorScreen.maxY + 6 + menuSize.height, screenFrame.maxY - 8)
+        }
+        menu.popUp(positioning: nil, at: NSPoint(x: round(screenX), y: round(topY)), in: nil)
     }
 
     private enum PowerAction { case lockScreen, sleep, restart, shutDown }
@@ -794,11 +883,30 @@ final class StartMenuPanel: NSPanel, NSWindowDelegate, NSTextFieldDelegate, NSTa
         removeMonitors()
         outsideMonitor = NSEvent.addGlobalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown]) { [weak self] _ in
             guard let self, self.isVisible else { return }
-            if !self.frame.contains(NSEvent.mouseLocation) { self.dismiss() }
+            let loc = NSEvent.mouseLocation
+            if !self.frame.contains(loc) && !(self.powerMenuPanel.isVisible && self.powerMenuPanel.frame.contains(loc)) {
+                self.dismiss()
+            }
         }
-        localMonitor = NSEvent.addLocalMonitorForEvents(matching: [.keyDown]) { [weak self] event in
+        localMonitor = NSEvent.addLocalMonitorForEvents(matching: [.keyDown, .leftMouseDown]) { [weak self] event in
             guard let self, self.isVisible else { return event }
-            if event.keyCode == 53 {
+            if event.type == .leftMouseDown, self.powerMenuPanel.isVisible {
+                let loc = NSEvent.mouseLocation
+                let inPowerMenu = self.powerMenuPanel.frame.contains(loc)
+                let inPowerBtn: Bool = {
+                    guard let btn = self.powerButtonRef else { return false }
+                    return self.convertToScreen(btn.convert(btn.bounds, to: nil)).contains(loc)
+                }()
+                if !inPowerMenu && !inPowerBtn {
+                    self.powerMenuPanel.dismiss()
+                }
+                return event
+            }
+            if event.type == .keyDown && event.keyCode == 53 {
+                if self.powerMenuPanel.isVisible {
+                    self.powerMenuPanel.dismiss()
+                    return nil
+                }
                 self.dismiss()
                 return nil
             }
@@ -1056,16 +1164,138 @@ private final class StartRecommendedRowView: NSView {
     }
 }
 
+private final class StartAppsTableView: NSTableView {
+    var isAppRow: ((Int) -> Bool)?
+    var onRowClicked: ((Int) -> Void)?
+    var onRowRightClicked: ((Int, NSView) -> Void)?
+    private(set) var hoveredRow: Int = -1
+    private(set) var pressedRow: Int = -1
+    var keyboardSelectedRow: Int?
+    private var trackingAreaRef: NSTrackingArea?
+
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        if let trackingAreaRef { removeTrackingArea(trackingAreaRef) }
+        let area = NSTrackingArea(
+            rect: bounds,
+            options: [.mouseEnteredAndExited, .mouseMoved, .activeAlways, .inVisibleRect],
+            owner: self
+        )
+        trackingAreaRef = area
+        addTrackingArea(area)
+    }
+
+    override func mouseMoved(with event: NSEvent) {
+        let local = convert(event.locationInWindow, from: nil)
+        updateHoveredRow(row(at: local))
+    }
+
+    override func mouseEntered(with event: NSEvent) {
+        let local = convert(event.locationInWindow, from: nil)
+        updateHoveredRow(row(at: local))
+    }
+
+    override func mouseExited(with event: NSEvent) {
+        updateHoveredRow(-1)
+    }
+
+    func clearHover() {
+        let prev = hoveredRow
+        hoveredRow = -1
+        pressedRow = -1
+        if prev >= 0 { refreshRowVisualState(prev) }
+    }
+
+    func refreshHoverFromCurrentMouse() {
+        guard let win = window, win.isVisible else {
+            updateHoveredRow(-1)
+            return
+        }
+        let mouseScreen = NSEvent.mouseLocation
+        let inWin = win.convertPoint(fromScreen: mouseScreen)
+        let local = convert(inWin, from: nil)
+        if visibleRect.contains(local) {
+            updateHoveredRow(row(at: local))
+        } else {
+            updateHoveredRow(-1)
+        }
+    }
+
+    func refreshRowVisualState(_ row: Int) {
+        guard row >= 0, row < numberOfRows else { return }
+        guard let cell = view(atColumn: 0, row: row, makeIfNecessary: false) as? StartTableAppRowView else { return }
+        cell.setVisualState(
+            hovered: row == hoveredRow,
+            keyboardSelected: row == keyboardSelectedRow,
+            pressed: row == pressedRow
+        )
+    }
+
+    private func updateHoveredRow(_ next: Int) {
+        let validNext = (next >= 0 && (isAppRow?(next) ?? false)) ? next : -1
+        guard validNext != hoveredRow else { return }
+        let old = hoveredRow
+        hoveredRow = validNext
+        if old >= 0 { refreshRowVisualState(old) }
+        if validNext >= 0 { refreshRowVisualState(validNext) }
+    }
+
+    override func mouseDown(with event: NSEvent) {
+        let local = convert(event.locationInWindow, from: nil)
+        let targetRow = row(at: local)
+        guard targetRow >= 0, isAppRow?(targetRow) == true else { return }
+
+        if let cell = view(atColumn: 0, row: targetRow, makeIfNecessary: false) as? StartTableAppRowView,
+           cell.isPointInsidePinButton(cell.convert(event.locationInWindow, from: nil)) {
+            return
+        }
+
+        pressedRow = targetRow
+        refreshRowVisualState(targetRow)
+
+        var inside = true
+        while let next = window?.nextEvent(matching: [.leftMouseDragged, .leftMouseUp]) {
+            let pt = convert(next.locationInWindow, from: nil)
+            let stillInside = rect(ofRow: targetRow).contains(pt)
+            if next.type == .leftMouseDragged {
+                if stillInside != inside {
+                    inside = stillInside
+                    pressedRow = inside ? targetRow : -1
+                    refreshRowVisualState(targetRow)
+                }
+            } else if next.type == .leftMouseUp {
+                inside = stillInside
+                break
+            }
+        }
+
+        pressedRow = -1
+        refreshRowVisualState(targetRow)
+        if inside {
+            onRowClicked?(targetRow)
+        }
+    }
+
+    override func rightMouseDown(with event: NSEvent) {
+        let local = convert(event.locationInWindow, from: nil)
+        let targetRow = row(at: local)
+        guard targetRow >= 0, isAppRow?(targetRow) == true,
+              let cell = view(atColumn: 0, row: targetRow, makeIfNecessary: false) else { return }
+        onRowRightClicked?(targetRow, cell)
+    }
+}
+
 private final class StartTableAppRowView: NSTableCellView {
-    var onClick: (() -> Void)?
     var onToggleStartPin: (() -> Void)?
-    var onRightClick: (() -> Void)?
     private let appIcon = NSImageView()
     private let titleLabel = NSTextField(labelWithString: "")
     private let pinButton = StartRowPinButton()
-    private var area: NSTrackingArea?
-    private var hovered = false
     private var isStartPinned = false
+    private var rowHovered = false
+    private var rowKeyboardSelected = false
+    private var rowPressed = false
 
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
@@ -1093,7 +1323,7 @@ private final class StartTableAppRowView: NSTableCellView {
             titleLabel.leadingAnchor.constraint(equalTo: appIcon.trailingAnchor, constant: 10),
             titleLabel.trailingAnchor.constraint(equalTo: pinButton.leadingAnchor, constant: -8),
             titleLabel.centerYAnchor.constraint(equalTo: centerYAnchor),
-            pinButton.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -10),
+            pinButton.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -20),
             pinButton.centerYAnchor.constraint(equalTo: centerYAnchor)
         ])
     }
@@ -1101,21 +1331,321 @@ private final class StartTableAppRowView: NSTableCellView {
     required init?(coder: NSCoder) { nil }
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
 
+    /// Route pin clicks directly to the real NSButton, and let all other clicks flow straight to StartAppsTableView.
     override func hitTest(_ point: NSPoint) -> NSView? {
         let local = convert(point, from: superview)
         guard bounds.contains(local) else { return nil }
-        if !pinButton.isHidden && pinButton.frame.contains(local) { return pinButton }
-        return self
+        if !pinButton.isHidden && pinButton.frame.contains(local) {
+            return pinButton
+        }
+        return nil
     }
 
-    func configure(app: InstalledAppInfo, icon: NSImage, startPinned: Bool) {
+    func isPointInsidePinButton(_ localPoint: NSPoint) -> Bool {
+        !pinButton.isHidden && pinButton.frame.contains(localPoint)
+    }
+
+    func configure(
+        app: InstalledAppInfo,
+        icon: NSImage,
+        startPinned: Bool,
+        hovered: Bool,
+        keyboardSelected: Bool,
+        pressed: Bool
+    ) {
         isStartPinned = startPinned
+        rowHovered = hovered
+        rowKeyboardSelected = keyboardSelected
+        rowPressed = pressed
         appIcon.image = icon
         titleLabel.stringValue = app.name
         pinButton.isHidden = app.bundleID.isEmpty
-        pinButton.configure(pinned: startPinned)
-        pinButton.alphaValue = (startPinned || hovered) ? 1 : 0
+        pinButton.setPinned(startPinned)
+        updateVisualState()
     }
+
+    func setPinned(_ pinned: Bool) {
+        isStartPinned = pinned
+        pinButton.setPinned(pinned)
+        updateVisualState()
+    }
+
+    func setVisualState(hovered: Bool, keyboardSelected: Bool, pressed: Bool) {
+        rowHovered = hovered
+        rowKeyboardSelected = keyboardSelected
+        rowPressed = pressed
+        updateVisualState()
+    }
+
+    private func updateVisualState() {
+        effectiveAppearance.performAsCurrentDrawingAppearance {
+            if rowPressed {
+                layer?.backgroundColor = NSColor.labelColor.withAlphaComponent(0.15).cgColor
+            } else if rowHovered {
+                layer?.backgroundColor = NSColor.labelColor.withAlphaComponent(0.09).cgColor
+            } else if rowKeyboardSelected {
+                layer?.backgroundColor = NSColor.controlAccentColor.withAlphaComponent(0.16).cgColor
+            } else {
+                layer?.backgroundColor = NSColor.clear.cgColor
+            }
+        }
+        if isStartPinned || rowHovered {
+            pinButton.alphaValue = 1.0
+        } else if rowKeyboardSelected {
+            pinButton.alphaValue = 0.78
+        } else {
+            pinButton.alphaValue = 0.42
+        }
+    }
+}
+
+private final class StartRowPinButton: NSButton {
+    var onClick: (() -> Void)?
+    private var hoverArea: NSTrackingArea?
+    private var buttonHovered = false
+    private var isPinnedState = false
+
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        translatesAutoresizingMaskIntoConstraints = false
+        isBordered = false
+        title = ""
+        focusRingType = .none
+        imagePosition = .imageOnly
+        setButtonType(.momentaryChange)
+        wantsLayer = true
+        layer?.cornerRadius = 7
+        target = self
+        action = #selector(buttonPressed)
+        NSLayoutConstraint.activate([
+            widthAnchor.constraint(equalToConstant: 32),
+            heightAnchor.constraint(equalToConstant: 32)
+        ])
+    }
+
+    required init?(coder: NSCoder) { nil }
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+
+    func setPinned(_ pinned: Bool) {
+        isPinnedState = pinned
+        image = NSImage(systemSymbolName: pinned ? "pin.fill" : "pin", accessibilityDescription: "Pin to Start")?
+            .withSymbolConfiguration(.init(pointSize: 13, weight: .medium))
+        contentTintColor = pinned ? .controlAccentColor : .secondaryLabelColor
+        toolTip = pinned ? "从“开始”屏幕取消固定" : "固定到“开始”屏幕"
+        updateButtonBackground()
+    }
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        if let hoverArea { removeTrackingArea(hoverArea) }
+        let area = NSTrackingArea(rect: bounds, options: [.mouseEnteredAndExited, .activeAlways, .inVisibleRect], owner: self)
+        hoverArea = area
+        addTrackingArea(area)
+    }
+
+    override func mouseEntered(with event: NSEvent) {
+        buttonHovered = true
+        updateButtonBackground()
+    }
+
+    override func mouseExited(with event: NSEvent) {
+        buttonHovered = false
+        updateButtonBackground()
+    }
+
+    private func updateButtonBackground() {
+        effectiveAppearance.performAsCurrentDrawingAppearance {
+            if buttonHovered {
+                layer?.backgroundColor = (isPinnedState ? NSColor.controlAccentColor : NSColor.labelColor)
+                    .withAlphaComponent(0.16).cgColor
+            } else {
+                layer?.backgroundColor = NSColor.clear.cgColor
+            }
+        }
+    }
+
+    @objc private func buttonPressed() {
+        onClick?()
+    }
+}
+
+// MARK: - Floating Acrylic Power Menu (Zero Truncation / Zero Scrolling)
+
+private enum StartPowerMenuEntry {
+    case action(symbol: String, title: String, detail: String?, destructive: Bool, handler: () -> Void)
+    case separator
+}
+
+private final class StartPowerMenuPanel: NSPanel {
+    private let effect = NSVisualEffectView()
+    private let contentStack = NSStackView()
+    private let panelWidth: CGFloat = 248
+
+    init() {
+        super.init(
+            contentRect: CGRect(x: 0, y: 0, width: 248, height: 200),
+            styleMask: [.borderless, .nonactivatingPanel],
+            backing: .buffered,
+            defer: false
+        )
+        level = NSWindow.Level(rawValue: NSWindow.Level.statusBar.rawValue + 2)
+        hidesOnDeactivate = false
+        isReleasedWhenClosed = false
+        isOpaque = false
+        backgroundColor = .clear
+        hasShadow = true
+        collectionBehavior = [.canJoinAllSpaces, .stationary, .ignoresCycle, .fullScreenAuxiliary]
+        title = "Ledge Power Menu"
+
+        effect.material = .popover
+        effect.blendingMode = .behindWindow
+        effect.state = .active
+        effect.wantsLayer = true
+        effect.layer?.cornerRadius = 12
+        effect.layer?.masksToBounds = true
+        effect.layer?.borderWidth = 1
+        effect.layer?.borderColor = NSColor.white.withAlphaComponent(0.12).cgColor
+
+        contentStack.orientation = .vertical
+        contentStack.alignment = .leading
+        contentStack.spacing = 2
+        contentStack.edgeInsets = NSEdgeInsets(top: 6, left: 6, bottom: 6, right: 6)
+        contentStack.translatesAutoresizingMaskIntoConstraints = false
+        effect.addSubview(contentStack)
+        NSLayoutConstraint.activate([
+            contentStack.topAnchor.constraint(equalTo: effect.topAnchor),
+            contentStack.leadingAnchor.constraint(equalTo: effect.leadingAnchor),
+            contentStack.trailingAnchor.constraint(equalTo: effect.trailingAnchor),
+            contentStack.bottomAnchor.constraint(equalTo: effect.bottomAnchor)
+        ])
+        contentView = effect
+    }
+
+    override var canBecomeKey: Bool { false }
+    override var canBecomeMain: Bool { false }
+
+    func present(entries: [StartPowerMenuEntry], anchorScreenRect: CGRect, on screen: NSScreen?) {
+        for view in contentStack.arrangedSubviews {
+            contentStack.removeArrangedSubview(view)
+            view.removeFromSuperview()
+        }
+
+        var totalHeight: CGFloat = 12 // top + bottom insets
+        let rowWidth = panelWidth - 12
+        for (idx, entry) in entries.enumerated() {
+            if idx > 0 { totalHeight += 2 }
+            switch entry {
+            case .separator:
+                let sepHost = NSView()
+                sepHost.translatesAutoresizingMaskIntoConstraints = false
+                let sep = NSView()
+                sep.wantsLayer = true
+                sep.layer?.backgroundColor = NSColor.separatorColor.withAlphaComponent(0.45).cgColor
+                sep.translatesAutoresizingMaskIntoConstraints = false
+                sepHost.addSubview(sep)
+                NSLayoutConstraint.activate([
+                    sepHost.widthAnchor.constraint(equalToConstant: rowWidth),
+                    sepHost.heightAnchor.constraint(equalToConstant: 9),
+                    sep.leadingAnchor.constraint(equalTo: sepHost.leadingAnchor, constant: 8),
+                    sep.trailingAnchor.constraint(equalTo: sepHost.trailingAnchor, constant: -8),
+                    sep.centerYAnchor.constraint(equalTo: sepHost.centerYAnchor),
+                    sep.heightAnchor.constraint(equalToConstant: 1)
+                ])
+                contentStack.addArrangedSubview(sepHost)
+                totalHeight += 9
+            case let .action(symbol, title, detail, destructive, handler):
+                let row = StartPowerMenuItemView(
+                    symbol: symbol,
+                    title: title,
+                    detail: detail,
+                    destructive: destructive,
+                    width: rowWidth
+                ) { [weak self] in
+                    self?.dismiss()
+                    handler()
+                }
+                contentStack.addArrangedSubview(row)
+                totalHeight += 36
+            }
+        }
+
+        let screenFrame = (screen ?? NSScreen.main)?.frame ?? CGRect(x: 0, y: 0, width: 1920, height: 1080)
+        let margin: CGFloat = 8
+        let rawX = anchorScreenRect.maxX - panelWidth
+        let x = min(max(rawX, screenFrame.minX + margin), max(screenFrame.minX + margin, screenFrame.maxX - panelWidth - margin))
+        let rawY = anchorScreenRect.maxY + 8
+        let y = min(max(rawY, screenFrame.minY + margin), max(screenFrame.minY + margin, screenFrame.maxY - totalHeight - margin))
+        setFrame(CGRect(x: round(x), y: round(y), width: panelWidth, height: ceil(totalHeight)), display: true)
+        orderFrontRegardless()
+    }
+
+    func dismiss() {
+        guard isVisible else { return }
+        orderOut(nil)
+    }
+}
+
+private final class StartPowerMenuItemView: NSView {
+    private let handler: () -> Void
+    private let destructive: Bool
+    private var area: NSTrackingArea?
+    private var hovered = false
+    private var pressed = false
+
+    init(symbol: String, title: String, detail: String?, destructive: Bool, width: CGFloat, handler: @escaping () -> Void) {
+        self.handler = handler
+        self.destructive = destructive
+        super.init(frame: .zero)
+        translatesAutoresizingMaskIntoConstraints = false
+        wantsLayer = true
+        layer?.cornerRadius = 7
+
+        let iconView = NSImageView()
+        iconView.image = NSImage(systemSymbolName: symbol, accessibilityDescription: title)?
+            .withSymbolConfiguration(.init(pointSize: 13.5, weight: .medium))
+        iconView.contentTintColor = destructive ? .systemRed : .labelColor
+        iconView.translatesAutoresizingMaskIntoConstraints = false
+
+        let titleLabel = NSTextField(labelWithString: title)
+        titleLabel.font = .systemFont(ofSize: 13, weight: .medium)
+        titleLabel.textColor = .labelColor
+        titleLabel.lineBreakMode = .byTruncatingTail
+        titleLabel.translatesAutoresizingMaskIntoConstraints = false
+
+        addSubview(iconView)
+        addSubview(titleLabel)
+
+        var constraints: [NSLayoutConstraint] = [
+            widthAnchor.constraint(equalToConstant: width),
+            heightAnchor.constraint(equalToConstant: 36),
+            iconView.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 10),
+            iconView.centerYAnchor.constraint(equalTo: centerYAnchor),
+            iconView.widthAnchor.constraint(equalToConstant: 18),
+            titleLabel.leadingAnchor.constraint(equalTo: iconView.trailingAnchor, constant: 10),
+            titleLabel.centerYAnchor.constraint(equalTo: centerYAnchor)
+        ]
+
+        if let detail, !detail.isEmpty {
+            let detailLabel = NSTextField(labelWithString: detail)
+            detailLabel.font = .systemFont(ofSize: 11.5, weight: .regular)
+            detailLabel.textColor = .secondaryLabelColor
+            detailLabel.alignment = .right
+            detailLabel.translatesAutoresizingMaskIntoConstraints = false
+            addSubview(detailLabel)
+            constraints.append(contentsOf: [
+                detailLabel.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -10),
+                detailLabel.centerYAnchor.constraint(equalTo: centerYAnchor),
+                titleLabel.trailingAnchor.constraint(lessThanOrEqualTo: detailLabel.leadingAnchor, constant: -8)
+            ])
+        } else {
+            constraints.append(titleLabel.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -10))
+        }
+        NSLayoutConstraint.activate(constraints)
+    }
+
+    required init?(coder: NSCoder) { nil }
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+    override func hitTest(_ point: NSPoint) -> NSView? { bounds.contains(convert(point, from: superview)) ? self : nil }
 
     override func updateTrackingAreas() {
         super.updateTrackingAreas()
@@ -1125,58 +1655,22 @@ private final class StartTableAppRowView: NSTableCellView {
         addTrackingArea(next)
     }
 
-    override func mouseEntered(with event: NSEvent) {
-        hovered = true
-        pinButton.alphaValue = 1
-        layer?.backgroundColor = NSColor.labelColor.withAlphaComponent(0.08).cgColor
-    }
-
-    override func mouseExited(with event: NSEvent) {
-        hovered = false
-        if !isStartPinned { pinButton.alphaValue = 0 }
-        layer?.backgroundColor = NSColor.clear.cgColor
-    }
-
-    override func mouseDown(with event: NSEvent) {}
+    override func mouseEntered(with event: NSEvent) { hovered = true; updateStyle() }
+    override func mouseExited(with event: NSEvent) { hovered = false; pressed = false; updateStyle() }
+    override func mouseDown(with event: NSEvent) { pressed = true; updateStyle() }
     override func mouseUp(with event: NSEvent) {
-        if bounds.contains(convert(event.locationInWindow, from: nil)) { onClick?() }
-    }
-    override func rightMouseDown(with event: NSEvent) { onRightClick?() }
-}
-
-private final class StartRowPinButton: NSView {
-    var onClick: (() -> Void)?
-    private let icon = NSImageView()
-
-    override init(frame frameRect: NSRect) {
-        super.init(frame: frameRect)
-        translatesAutoresizingMaskIntoConstraints = false
-        wantsLayer = true
-        layer?.cornerRadius = 5
-        icon.translatesAutoresizingMaskIntoConstraints = false
-        addSubview(icon)
-        NSLayoutConstraint.activate([
-            widthAnchor.constraint(equalToConstant: 24),
-            heightAnchor.constraint(equalToConstant: 24),
-            icon.centerXAnchor.constraint(equalTo: centerXAnchor),
-            icon.centerYAnchor.constraint(equalTo: centerYAnchor)
-        ])
+        let inside = bounds.contains(convert(event.locationInWindow, from: nil))
+        pressed = false
+        updateStyle()
+        if inside { handler() }
     }
 
-    required init?(coder: NSCoder) { nil }
-    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
-    override func hitTest(_ point: NSPoint) -> NSView? { bounds.contains(convert(point, from: superview)) ? self : nil }
-
-    func configure(pinned: Bool) {
-        icon.image = NSImage(systemSymbolName: pinned ? "pin.fill" : "pin", accessibilityDescription: "Pin to Start")?
-            .withSymbolConfiguration(.init(pointSize: 11.5, weight: .medium))
-        icon.contentTintColor = pinned ? .controlAccentColor : .secondaryLabelColor
-        toolTip = pinned ? "从“开始”屏幕取消固定" : "固定到“开始”屏幕"
-    }
-
-    override func mouseDown(with event: NSEvent) {}
-    override func mouseUp(with event: NSEvent) {
-        if bounds.contains(convert(event.locationInWindow, from: nil)) { onClick?() }
+    private func updateStyle() {
+        effectiveAppearance.performAsCurrentDrawingAppearance {
+            let base: NSColor = destructive ? .systemRed : .labelColor
+            let alpha: CGFloat = pressed ? 0.20 : (hovered ? 0.11 : 0.0)
+            layer?.backgroundColor = base.withAlphaComponent(alpha).cgColor
+        }
     }
 }
 

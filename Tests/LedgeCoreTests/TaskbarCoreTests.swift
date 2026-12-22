@@ -198,4 +198,33 @@ final class TaskbarCoreTests: XCTestCase {
         XCTAssertNotNil(nativeRestore)
         XCTAssertLessThan(nativeRestore!.requested!.height, usable.height)
     }
+
+    func testDockSnapshotRecommendationAndOnboardingConfigPersistence() throws {
+        let bottomVisible = DockSnapshot(orientation: DockOrientation(defaultsValue: nil), autohide: false)
+        XCTAssertEqual(bottomVisible.orientation, .bottom)
+        XCTAssertFalse(bottomVisible.isRecommendedForLedge)
+
+        let bottomHidden = DockSnapshot(orientation: DockOrientation(defaultsValue: "bottom"), autohide: true)
+        XCTAssertFalse(bottomHidden.isRecommendedForLedge)
+
+        let leftHidden = DockSnapshot(orientation: DockOrientation(defaultsValue: "left"), autohide: true)
+        XCTAssertTrue(leftHidden.isRecommendedForLedge)
+
+        let rightVisible = DockSnapshot(orientation: DockOrientation(defaultsValue: "right"), autohide: false)
+        XCTAssertFalse(rightVisible.isRecommendedForLedge)
+
+        let rightHidden = DockSnapshot(orientation: DockOrientation(defaultsValue: "right"), autohide: true)
+        XCTAssertTrue(rightHidden.isRecommendedForLedge)
+
+        // Fresh config encodes hasCompletedOnboarding = false and round-trips cleanly
+        let fresh = TaskbarConfiguration(hasCompletedOnboarding: false)
+        let freshData = try JSONEncoder().encode(fresh)
+        let freshDecoded = try JSONDecoder().decode(TaskbarConfiguration.self, from: freshData)
+        XCTAssertFalse(freshDecoded.hasCompletedOnboarding)
+
+        // Legacy config JSON missing hasCompletedOnboarding defaults to true (upgrade path)
+        let legacyJSON = Data("{\"enabled\":true}".utf8)
+        let legacyDecoded = try JSONDecoder().decode(TaskbarConfiguration.self, from: legacyJSON)
+        XCTAssertTrue(legacyDecoded.hasCompletedOnboarding)
+    }
 }
