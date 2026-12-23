@@ -187,4 +187,44 @@ final class WindowBehaviorTests: XCTestCase {
         let restored = session.beginZoom(frame: usable, usableFrame: usable)!
         XCTAssertEqual(restored.requested?.size, normal.size)
     }
+
+    func testSelfMaximizedOverTaskbarWindowNeverPollutesRestoreFrame() {
+        let usable = CGRect(x: 0, y: 30, width: 1920, height: 1006)
+        let visible = CGRect(x: 0, y: 30, width: 1920, height: 1050)
+        let normal = CGRect(x: 274, y: 98, width: 1377, height: 881)
+
+        // Case A: Window had a known normal size, then self-maximized to full visibleFrame over the taskbar.
+        var session = WindowSession()
+        session.observe(frame: normal, usableFrame: usable, visible: true)
+        XCTAssertEqual(session.lastNormalFrame, normal)
+
+        // Observing full visibleFrame (1920x1050) must NEVER overwrite lastNormalFrame.
+        session.observe(frame: visible, usableFrame: usable, visible: true)
+        XCTAssertEqual(session.lastNormalFrame, normal)
+
+        // Constraining visibleFrame down to usableFrame (1920x1006) must preserve normal as restoreFrame.
+        let maxTarget = WindowSnapTarget(zone: .maximize, displayID: 1, frame: usable)
+        let clampOp = session.beginSnap(frame: visible, preDragFrame: nil, target: maxTarget, usableFrame: usable)!
+        session.finish(clampOp, actual: usable, usableFrame: usable, succeeded: true)
+        XCTAssertEqual(session.restoreFrame, normal)
+
+        // Dragging down from maximized restores to original normal size (1377x881), NOT 1920x1006.
+        let dragOp = session.beginDragRestore(initial: usable, current: usable.offsetBy(dx: 0, dy: 40),
+                                              mouseDown: CGPoint(x: 960, y: 46),
+                                              usableFrame: usable, visibleFrame: visible)!
+        XCTAssertEqual(dragOp.requested?.size, normal.size)
+
+        // Case B: Window launched directly at full visibleFrame (no prior normal size).
+        var fresh = WindowSession()
+        fresh.observe(frame: visible, usableFrame: usable, visible: true)
+        XCTAssertNil(fresh.lastNormalFrame)
+        let freshClamp = fresh.beginSnap(frame: visible, preDragFrame: nil, target: maxTarget, usableFrame: usable)!
+        fresh.finish(freshClamp, actual: usable, usableFrame: usable, succeeded: true)
+        let freshDrag = fresh.beginDragRestore(initial: usable, current: usable.offsetBy(dx: 0, dy: 40),
+                                               mouseDown: CGPoint(x: 960, y: 46),
+                                               usableFrame: usable, visibleFrame: visible)!
+        XCTAssertNotNil(freshDrag.requested)
+        XCTAssertLessThan(freshDrag.requested!.width, usable.width)
+        XCTAssertLessThan(freshDrag.requested!.height, usable.height)
+    }
 }

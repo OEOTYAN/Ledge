@@ -95,7 +95,10 @@ public struct WindowSession {
         guard operation == nil,
               canDragRestore(frame: initial, usableFrame: usableFrame, visibleFrame: visibleFrame),
               WindowGeometry.movedWithoutResizing(from: initial, to: current) else { return nil }
-        let normal = normalFrame(in: usableFrame)
+        var normal = normalFrame(in: usableFrame)
+        if WindowGeometry.hasMaximizedSize(normal, usableFrame, visibleFrame: visibleFrame) {
+            normal = WindowGeometry.defaultRestoreFrame(in: usableFrame)
+        }
         let requested = WindowGeometry.dragRestoreFrame(initial: initial, current: current, mouseDown: mouseDown,
                                                         restoredSize: normal.size, within: usableFrame)
         revision &+= 1

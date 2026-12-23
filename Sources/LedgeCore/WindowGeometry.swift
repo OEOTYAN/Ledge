@@ -62,12 +62,15 @@ public enum WindowGeometry {
 
     public static func hasMaximizedSize(_ frame: CGRect, _ usableFrame: CGRect,
                                         visibleFrame: CGRect? = nil) -> Bool {
-        let matchesUsable = abs(frame.width - usableFrame.width) <= 12
-            && abs(frame.height - usableFrame.height) <= 12
-        if matchesUsable { return true }
+        // Any window whose size already fills or exceeds usableFrame (for example, an app that
+        // self-maximized to full display.visibleFrame over the bottom taskbar) is maximized-sized
+        // and must never be recorded as a normal restore size.
+        if frame.width >= usableFrame.width - 12 && frame.height >= usableFrame.height - 12 {
+            return true
+        }
         if let visibleFrame {
-            return abs(frame.width - visibleFrame.width) <= 12
-                && abs(frame.height - visibleFrame.height) <= 12
+            return frame.width >= visibleFrame.width - 12
+                && frame.height >= visibleFrame.height - 12
         }
         return false
     }

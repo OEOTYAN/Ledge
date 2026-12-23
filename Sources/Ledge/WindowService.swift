@@ -941,9 +941,21 @@ final class WindowService {
         if sizeFirst && before.size != requested.size { AXAccess.size(window.element, requested.size) }
         if before.origin != requested.origin { AXAccess.position(window.element, requested.origin) }
         if before.size != requested.size { AXAccess.size(window.element, requested.size) }
-        if let actual = AXAccess.frame(window.element), actual.origin != requested.origin,
-           abs(actual.width - requested.width) <= 3, abs(actual.height - requested.height) <= 3 {
-            AXAccess.position(window.element, requested.origin)
+        if let actual = AXAccess.frame(window.element) {
+            // If the app enforced a minimum window size larger than requested (e.g. minWidth > half-screen),
+            // keep the clamped window strictly inside operation.bounds (above the taskbar and on-screen).
+            let desiredOrigin: CGPoint
+            if actual.width > requested.width + 3 || actual.height > requested.height + 3 {
+                desiredOrigin = WindowGeometry.constrained(
+                    CGRect(origin: requested.origin, size: actual.size),
+                    to: operation.bounds
+                ).origin
+            } else {
+                desiredOrigin = requested.origin
+            }
+            if abs(actual.minX - desiredOrigin.x) > 1 || abs(actual.minY - desiredOrigin.y) > 1 {
+                AXAccess.position(window.element, desiredOrigin)
+            }
         }
     }
 
@@ -971,11 +983,34 @@ final class WindowService {
         }
         if WindowGeometry.close(window.frame, to: requested, tolerance: 4) {
             finish(window, operation: operation, succeeded: true)
-        } else if operation.correctionCount < 2 && window.canMove && window.canResize {
+            return
+        }
+        // Respect app-enforced minimum sizes cleanly: if the app clamped width/height larger than requested
+        // while staying strictly bounded within usableFrame (e.g. half/quarter snap on a wide-min-size window),
+        // align it neatly inside usableFrame and treat the snap/restore as succeeded instead of beeping or failing.
+        let clampedLarger = window.frame.width > requested.width + 4 || window.frame.height > requested.height + 4
+        if clampedLarger, operation.token.command != .maximize {
+            let fitted = WindowGeometry.constrained(
+                CGRect(origin: requested.origin, size: window.frame.size),
+                to: operation.bounds
+            )
+            if WindowGeometry.close(window.frame, to: fitted, tolerance: 6) {
+                finish(window, operation: operation, succeeded: true)
+                return
+            }
+            if operation.correctionCount < 2 && window.canMove {
+                operation.correctionCount += 1
+                AXAccess.position(window.element, fitted.origin)
+                scheduleVerification(window, operation: operation, delay: 0.08)
+                return
+            }
+        }
+        if operation.correctionCount < 2 && window.canMove && window.canResize {
             operation.correctionCount += 1
             applyFrame(window, operation: operation)
             scheduleVerification(window, operation: operation, delay: operation.correctionCount == 1 ? 0.10 : 0.16)
         } else if operation.nativeAction == nil, operation.token.command == .maximize,
+                  WindowGeometry.close(window.frame, to: operation.token.before, tolerance: 6),
                   let action = nativeZoomAction(for: window) {
             applyNativeZoom(window, operation: operation, action: action)
         } else {
